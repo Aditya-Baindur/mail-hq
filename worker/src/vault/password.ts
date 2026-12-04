@@ -66,7 +66,8 @@ export const vaultPasswordPolicyField = {
     ),
 };
 
-const SECRET_KEY = /^(password|ciphertext|pendingciphertext|pending_ciphertext|apicredential)$/i;
+const SECRET_KEY =
+  /^(password|confirm|ciphertext|pendingciphertext|pending_ciphertext|apicredential|public_jwk|publicjwk)$/i;
 
 export function redactVaultResult<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => redactVaultResult(item)) as T;
@@ -303,20 +304,37 @@ export function generateVaultPassword(policy: ResolvedPasswordPolicy) {
   return password;
 }
 
+function rejectPlaintextCiphertext(password: string, ciphertext: unknown) {
+  if (typeof ciphertext !== 'string' || ciphertext.length === 0 || ciphertext === password)
+    throw new PasswordPolicyError('Encryption failed');
+  return ciphertext;
+}
+
+/**
+ * Store a password the caller already has (a site reset or the owner's own
+ * choice). The password is handed only to encrypt and is not returned.
+ */
+export async function sealVaultPassword(
+  password: string,
+  encrypt: (password: string) => string | Promise<string>,
+) {
+  if (typeof password !== 'string' || password.length === 0)
+    throw new PasswordPolicyError('Password is invalid');
+  return rejectPlaintextCiphertext(password, await encrypt(password));
+}
+
 /**
  * Create or rotate a credential password. The password exists only inside this
  * function; encrypt must persist it and must not echo it back to MCP.
  */
-export function openVaultPassword(options: {
+export async function openVaultPassword(options: {
   passwordPolicy?: unknown;
   service?: VaultServicePassword | null;
-  encrypt: (password: string) => string;
+  encrypt: (password: string) => string | Promise<string>;
 }) {
   const { policy, persist } = resolvePasswordPolicy(options.passwordPolicy, options.service);
   const password = generateVaultPassword(policy);
-  const ciphertext = options.encrypt(password);
-  if (typeof ciphertext !== 'string' || ciphertext.length === 0 || ciphertext === password)
-    throw new PasswordPolicyError('Encryption failed');
+  const ciphertext = rejectPlaintextCiphertext(password, await options.encrypt(password));
   return {
     ciphertext,
     policy,

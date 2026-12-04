@@ -28,14 +28,14 @@ function sealed(password: string) {
 }
 
 describe('vault password policy', () => {
-  it('keeps the historical password when no policy is given', () => {
+  it('keeps the historical password when no policy is given', async () => {
     const { policy, persist } = resolvePasswordPolicy(undefined, null);
     expect(persist).toBe(false);
     expect(policy).toEqual(defaultPasswordPolicy());
     expect(policy.length).toBe(DEFAULT_PASSWORD_LENGTH);
     expect(policy.require).toEqual(['digit', 'lower', 'symbol', 'upper']);
     expect(new Set(policy.symbols)).toEqual(new Set(LEGACY_SYMBOLS));
-    const opened = openVaultPassword({
+    const opened = await openVaultPassword({
       service: { password_length: 32 },
       encrypt: (password) => {
         expect(password).toHaveLength(32);
@@ -114,9 +114,9 @@ describe('vault password policy', () => {
     expect(vaultPasswordPolicyField.passwordPolicy.safeParse(SAP).success).toBe(true);
   });
 
-  it('refuses to return a password from the credential helper and strips secret fields', () => {
+  it('refuses to return a password from the credential helper and strips secret fields', async () => {
     let captured = '';
-    const opened = openVaultPassword({
+    const opened = await openVaultPassword({
       passwordPolicy: {
         minLength: 8,
         maxLength: 12,
@@ -141,7 +141,7 @@ describe('vault password policy', () => {
     });
     expect(pub).toEqual({ status: 'stored', accountId: serviceId, nested: { username: 'ada' } });
     expect(JSON.stringify(pub)).not.toContain(captured);
-    expect(() => openVaultPassword({ encrypt: (password) => password })).toThrow(
+    await expect(openVaultPassword({ encrypt: (password) => password })).rejects.toThrow(
       /Encryption failed/,
     );
   });
