@@ -460,6 +460,9 @@ describe('Agent Vault OAuth isolation', () => {
     const { readFileSync } = await import('node:fs');
     fixture.sql.exec(readFileSync('migrations/0010_agent_vault.sql', 'utf8'));
     fixture.sql.exec(readFileSync('migrations/0011_vault_website_policy.sql', 'utf8'));
+    fixture.sql.exec(readFileSync('migrations/0012_vault_pairing_inbox.sql', 'utf8'));
+    fixture.sql.exec(readFileSync('migrations/0013_vault_password_policy.sql', 'utf8'));
+    fixture.sql.exec(readFileSync('migrations/0014_vault_reset_permission.sql', 'utf8'));
     fixture.env.VAULT_MCP_HOST = 'vault.mail.example.com';
     fixture.sql.prepare('INSERT INTO users(id) VALUES(?)').run('owner@example.net');
     fixture.sql.prepare('INSERT INTO vault_services(id,owner_id,service_key,origin) VALUES(?,?,?,?)').run(vaultService,'owner@example.net','example','https://example.com');

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-export const operations = ['create', 'fill', 'rotate', 'delete'] as const;
+export const operations = ['create', 'fill', 'rotate', 'reset', 'delete'] as const;
 export const operationSchema = z.enum(operations);
 export type Operation = z.infer<typeof operationSchema>;
 export const scopes = [
@@ -7,12 +7,14 @@ export const scopes = [
   'vault:create',
   'vault:use',
   'vault:rotate',
+  'vault:reset',
   'vault:delete',
 ] as const;
 export const scopeFor = {
   create: 'vault:create',
   fill: 'vault:use',
   rotate: 'vault:rotate',
+  reset: 'vault:reset',
   delete: 'vault:delete',
 } as const;
 export const idSchema = z.string().uuid();

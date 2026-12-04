@@ -79,6 +79,9 @@ beforeEach(() => {
         return Response.json({ ok: true });
       }
       if (path === '/api/vault/blocked-domains') return Response.json({ ok: true });
+      if (path === `/api/vault/accounts/${account.id}/password` && options?.method === 'POST') {
+        return Response.json({ ok: true, accountId: account.id });
+      }
       if (path === `/api/vault/pairings/${pairing.id}`) {
         pendingPairings = [];
         return Response.json({ ok: true });
@@ -306,4 +309,34 @@ it('clears a failed dialog error when the owner closes it or starts another oper
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent === 'New credential')!.click());
   expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull();
+});
+
+it('validates confirmation before setting a password and clears both fields after saving', async () => {
+  await act(async () => root.render(view()));
+  await act(async () =>
+    [...host.querySelectorAll('button')].find((b) => b.textContent === 'Set password')!.click(),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const pwd = dialog.querySelector<HTMLInputElement>('input[name="password"]')!;
+  const confirm = dialog.querySelector<HTMLInputElement>('input[name="confirm"]')!;
+  await fill(pwd, 'OwnerSecret!1234');
+  await fill(confirm, 'DifferentSecret!1234');
+  await submit(dialog);
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('do not match');
+  expect(
+    vi.mocked(fetch).mock.calls.filter(([p]) => p === `/api/vault/accounts/${account.id}/password`),
+  ).toHaveLength(0);
+
+  await fill(confirm, 'OwnerSecret!1234');
+  await submit(dialog);
+  expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+    `/api/vault/accounts/${account.id}/password`,
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ password: 'OwnerSecret!1234', confirm: 'OwnerSecret!1234' }),
+    }),
+  );
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.textContent).toContain('Password updated');
+  expect(document.body.textContent).not.toContain('OwnerSecret!1234');
 });

@@ -29,6 +29,8 @@ beforeEach(() => {
   f.sql.exec(readFileSync('migrations/0010_agent_vault.sql', 'utf8'));
   f.sql.exec(readFileSync('migrations/0011_vault_website_policy.sql', 'utf8'));
   f.sql.exec(readFileSync('migrations/0012_vault_pairing_inbox.sql', 'utf8'));
+  f.sql.exec(readFileSync('migrations/0013_vault_password_policy.sql', 'utf8'));
+  f.sql.exec(readFileSync('migrations/0014_vault_reset_permission.sql', 'utf8'));
   f.env.VAULT_ENCRYPTION_KEY = base64(crypto.getRandomValues(new Uint8Array(32)));
   f.env.VAULT_KEY_ID = 'v1';
   f.env.VAULT_MCP_HOST = 'vault.example.com';
@@ -901,5 +903,219 @@ describe('all websites except blocked domains', () => {
     expect(JSON.stringify(f.sql.prepare('SELECT * FROM vault_events').all())).not.toContain(
       credential.password,
     );
+  });
+});
+
+describe('password policies, vault_reset_password, and owner set password', () => {
+  async function mcpCall(name: string, args: Record<string, unknown>, principal = p) {
+    const response = await handleVaultMcp(
+      new Request(`${machine}/vault/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      }),
+      f.env,
+      ctx,
+      principal,
+    );
+    const text = await response.text();
+    const rpc = JSON.parse(text) as {
+      result?: { content?: { text: string }[]; isError?: boolean };
+    };
+    const payload = JSON.parse(rpc.result!.content![0]!.text) as Record<string, unknown>;
+    return { text, payload, isError: !!rpc.result?.isError };
+  }
+
+  it('defaults to 32-character historical password with no policy row, and honors maxLength on create and subsequent rotate', async () => {
+    const defaultRes = await mcpCall('vault_create_credential', {
+      serviceId,
+      label: 'default-login',
+      username: 'user-default',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(defaultRes.isError).toBe(false);
+    expect(defaultRes.payload.passwordLength).toBe(32);
+    expect(f.sql.prepare('SELECT * FROM vault_password_policies').all()).toEqual([]);
+
+    const capped = await mcpCall('vault_create_credential', {
+      serviceId,
+      label: 'capped-login',
+      username: 'user-capped',
+      maxLength: 25,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(capped.isError).toBe(false);
+    expect(capped.payload.status).toBe('stored');
+    expect(capped.payload.passwordLength).toBe(25);
+    const accountId = String(capped.payload.accountId);
+    const row = f.sql.prepare('SELECT * FROM vault_accounts WHERE id=?').get(accountId)!;
+    const createdCred = await decryptCredential(
+      f.env,
+      owner,
+      accountId,
+      serviceId,
+      1,
+      String(row.ciphertext),
+    );
+    expect(createdCred.password).toHaveLength(25);
+    expect(capped.text).not.toContain(createdCred.password);
+    expect(
+      f.sql.prepare('SELECT policy FROM vault_password_policies WHERE service_id=?').get(serviceId),
+    ).toBeTruthy();
+
+    const rotateKey = crypto.randomUUID();
+    const firstRotate = await mcpCall('vault_rotate_password', {
+      serviceId,
+      accountId,
+      idempotencyKey: rotateKey,
+    });
+    expect(firstRotate.payload.status).toBe('approval_required');
+    expect(
+      (await request(`/requests/${firstRotate.payload.requestId}`, { approve: true })).status,
+    ).toBe(200);
+    const secondRotate = await mcpCall('vault_rotate_password', {
+      serviceId,
+      accountId,
+      idempotencyKey: rotateKey,
+    });
+    expect(secondRotate.isError).toBe(false);
+    expect(secondRotate.payload.status).toBe('rotation_pending');
+    expect(secondRotate.payload.passwordLength).toBe(25);
+    const afterRotate = f.sql.prepare('SELECT * FROM vault_accounts WHERE id=?').get(accountId)!;
+    expect(
+      (await decryptCredential(f.env, owner, accountId, serviceId, 1, String(afterRotate.ciphertext)))
+        .password,
+    ).toBe(createdCred.password);
+    const pendingCred = await decryptCredential(
+      f.env,
+      owner,
+      accountId,
+      serviceId,
+      2,
+      String(afterRotate.pending_ciphertext),
+    );
+    expect(pendingCred.password).toHaveLength(25);
+    expect(pendingCred.password).not.toBe(createdCred.password);
+    expect(secondRotate.text).not.toContain(pendingCred.password);
+  });
+
+  it('requires explicit reset grant for vault_reset_password and stores supplied or generated passwords without leaking plaintext', async () => {
+    const id = await imported();
+    const denied = await mcpCall('vault_reset_password', {
+      serviceId,
+      accountId: id,
+      password: 'SiteResetPassword!234',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(denied.isError).toBe(true);
+    expect(denied.payload.code).toBe('NOT_AUTHORIZED');
+
+    f.sql
+      .prepare('INSERT INTO vault_permissions VALUES(?,?,?)')
+      .run(connectionId, serviceId, 'reset');
+
+    const supplied = 'SiteChosenReset!9876';
+    const resetRes = await mcpCall('vault_reset_password', {
+      serviceId,
+      accountId: id,
+      password: supplied,
+      maxLength: 25,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(resetRes.isError).toBe(false);
+    expect(resetRes.payload.status).toBe('stored');
+    expect(resetRes.payload.source).toBe('supplied');
+    expect(resetRes.payload.passwordLength).toBe(supplied.length);
+    expect(resetRes.text).not.toContain(supplied);
+    expect(JSON.stringify(f.sql.prepare('SELECT * FROM vault_events').all())).not.toContain(
+      supplied,
+    );
+    expect(JSON.stringify(f.sql.prepare('SELECT * FROM vault_requests').all())).not.toContain(
+      supplied,
+    );
+
+    const extension = await pair();
+    const fill = await extension.send(
+      await extension.sign('fill', { origin: website, accountId: id }),
+    );
+    expect(fill.status).toBe(200);
+    expect(await fill.json()).toEqual({
+      username: 'test-user',
+      password: supplied,
+      email: 'test@example.com',
+    });
+
+    const generatedRes = await mcpCall('vault_reset_password', {
+      serviceId,
+      accountId: id,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(generatedRes.isError).toBe(false);
+    expect(generatedRes.payload.source).toBe('generated');
+    expect(generatedRes.payload.passwordLength).toBe(25);
+    const fillAfterGen = await extension.send(
+      await extension.sign('fill', { origin: website, accountId: id }),
+    );
+    const filled = (await fillAfterGen.json()) as { password: string };
+    expect(filled.password).toHaveLength(25);
+    expect(generatedRes.text).not.toContain(filled.password);
+  });
+
+  it('lets only the owner set a password directly via dashboard API and validates confirmation', async () => {
+    const id = await imported();
+    const mismatch = await request(`/accounts/${id}/password`, {
+      password: 'OwnerChosen!9876',
+      confirm: 'Different!9876',
+    });
+    expect(mismatch.status).toBe(400);
+    const untouched = f.sql.prepare('SELECT * FROM vault_accounts WHERE id=?').get(id)!;
+    expect(
+      (await decryptCredential(f.env, owner, id, serviceId, 1, String(untouched.ciphertext)))
+        .password,
+    ).toBe(secret);
+
+    const ownerSecret = 'OwnerChosen!2468';
+    const ok = await request(`/accounts/${id}/password`, {
+      password: ownerSecret,
+      confirm: ownerSecret,
+    });
+    expect(ok.status).toBe(200);
+    const okText = await ok.text();
+    expect(okText).not.toContain(ownerSecret);
+    expect(JSON.stringify(f.sql.prepare('SELECT * FROM vault_events').all())).not.toContain(
+      ownerSecret,
+    );
+
+    const extension = await pair();
+    const fill = await extension.send(
+      await extension.sign('fill', { origin: website, accountId: id }),
+    );
+    expect(fill.status).toBe(200);
+    expect((await fill.json()) as Record<string, unknown>).toMatchObject({
+      username: 'test-user',
+      password: ownerSecret,
+    });
+
+    const otherAccountId = crypto.randomUUID();
+    const otherCipher = await encryptCredential(f.env, other, otherAccountId, otherService, 1, {
+      username: 'other-user',
+      password: 'OtherUserSecret!1234',
+    });
+    f.sql
+      .prepare('INSERT INTO vault_accounts(id,owner_id,service_id,label,ciphertext) VALUES(?,?,?,?,?)')
+      .run(otherAccountId, other, otherService, 'other-login', otherCipher);
+    const crossUser = await request(`/accounts/${otherAccountId}/password`, {
+      password: 'HackedPassword!1234',
+      confirm: 'HackedPassword!1234',
+    });
+    expect(crossUser.status).toBe(404);
   });
 });

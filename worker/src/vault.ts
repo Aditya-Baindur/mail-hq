@@ -10,8 +10,22 @@ import {
   type Operation,
 } from '../../vault-shared/protocol';
 import { hash, now, rateLimit, uid, type Env } from './model';
-import { decryptCredential, encryptCredential, generatePassword } from './vault-crypto';
+import { decryptCredential, encryptCredential } from './vault-crypto';
 import { checkWebsitePolicy, permittedOperationSql, unblockedWebsiteSql } from './vault-policy';
+import {
+  openVaultPassword,
+  PASSWORD_MAX,
+  PASSWORD_MIN,
+  PASSWORD_POLICY_SELECT,
+  PasswordPolicyError,
+  passwordPolicyInput,
+  redactVaultResult,
+  resolvePasswordPolicy,
+  sealVaultPassword,
+  upsertPasswordPolicy,
+  type PasswordPolicyInput,
+  type ResolvedPasswordPolicy,
+} from './vault/password';
 export type VaultPrincipal = { owner: string; connectionId: string; scopes: string[] };
 export type VaultService = {
   id: string;
@@ -56,6 +70,10 @@ export const actionSchema = z
     username: z.string().min(1).max(100).optional(),
     email: z.string().email().max(254).optional(),
     mode: z.enum(['login', 'signup']).optional(),
+    passwordPolicy: passwordPolicyInput.optional(),
+    minLength: z.number().int().min(PASSWORD_MIN).max(PASSWORD_MAX).optional(),
+    maxLength: z.number().int().min(PASSWORD_MIN).max(PASSWORD_MAX).optional(),
+    password: z.string().min(PASSWORD_MIN).max(PASSWORD_MAX).optional(),
   })
   .strict()
   .refine(
@@ -66,6 +84,46 @@ export const actionSchema = z
     'Choose a serviceId, or an origin when creating a credential',
   );
 export type VaultAction = z.infer<typeof actionSchema>;
+export function policyInputOf(input: {
+  passwordPolicy?: PasswordPolicyInput;
+  minLength?: number;
+  maxLength?: number;
+}): PasswordPolicyInput | undefined {
+  if (input.passwordPolicy == null && input.minLength == null && input.maxLength == null)
+    return undefined;
+  return {
+    ...(input.passwordPolicy ?? {}),
+    ...(input.minLength != null ? { minLength: input.minLength } : {}),
+    ...(input.maxLength != null ? { maxLength: input.maxLength } : {}),
+  };
+}
+function sameSecret(left: string, right: string) {
+  const a = new TextEncoder().encode(left);
+  const b = new TextEncoder().encode(right);
+  if (a.byteLength !== b.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i++) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
+}
+function assertSuppliedPassword(password: string, bounds: { min: number; max: number }) {
+  const chars = [...password];
+  if (
+    password.length < bounds.min ||
+    password.length > bounds.max ||
+    chars.some((char) => /\s/u.test(char) || /[\u0000-\u001f\u007f]/u.test(char))
+  )
+    throw new VaultError('INVALID_PASSWORD', 400);
+}
+async function loadSavedPolicy(env: Env, serviceId: string) {
+  const row = await env.DB.prepare(PASSWORD_POLICY_SELECT)
+    .bind(serviceId)
+    .first<{ policy: string }>();
+  return row?.policy ?? null;
+}
+function policyUpsertStatement(env: Env, serviceId: string, policy: ResolvedPasswordPolicy) {
+  const { sql, params } = upsertPasswordPolicy(serviceId, policy);
+  return env.DB.prepare(sql).bind(...params);
+}
 export async function vaultEvent(
   env: Env,
   owner: string,
@@ -221,7 +279,12 @@ export async function listVaultAccounts(env: Env, p: VaultPrincipal) {
 export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
   const parsed = actionSchema.parse(raw),
     input = { ...parsed, serviceId: parsed.serviceId || '' },
-    sensitive = ['rotate', 'delete'].includes(input.operation);
+    sensitive = ['rotate', 'delete'].includes(input.operation),
+    requestedPolicy = policyInputOf(input);
+  if (input.password !== undefined && input.operation !== 'reset')
+    throw new VaultError('INVALID_REQUEST');
+  if (requestedPolicy && !['create', 'rotate', 'reset'].includes(input.operation))
+    throw new VaultError('INVALID_REQUEST');
   if (input.operation === 'create') {
     if (!input.username || !input.label || input.accountId || input.mode)
       throw new VaultError('INVALID_REQUEST');
@@ -250,8 +313,21 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
         .first<{ state: string }>()
     : null;
   if (input.accountId && !accountState) throw new VaultError('ACCOUNT_UNAVAILABLE', 404);
+  const { password: rawPassword, ...hashableInput } = input;
+  const passwordDigest =
+    rawPassword !== undefined
+      ? await hash(
+          `${env.VAULT_ENCRYPTION_KEY || ''}:${p.owner}:${p.connectionId}:${input.accountId || ''}:${rawPassword}`,
+        )
+      : undefined;
   const actionHash = await hash(
-    canonical({ ...input, owner: p.owner, connection: p.connectionId, origin: service.origin }),
+    canonical({
+      ...hashableInput,
+      ...(passwordDigest ? { passwordDigest } : {}),
+      owner: p.owner,
+      connection: p.connectionId,
+      origin: service.origin,
+    }),
   );
   await env.DB.prepare(
     `INSERT OR IGNORE INTO vault_requests(id,owner_id,connection_id,service_id,account_id,operation,idempotency_key,action_hash,approval,expires_at)
@@ -277,7 +353,7 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
     .first<ActionRow>();
   if (!action || action.action_hash !== actionHash)
     throw new VaultError('IDEMPOTENCY_CONFLICT', 409);
-  if (action.result) return JSON.parse(action.result);
+  if (action.result) return redactVaultResult(JSON.parse(action.result));
   // Completed requests remain retryable after deletion, but a fresh action
   // cannot operate on the retained, credential-free tombstone.
   if (accountState?.state === 'deleted') throw new VaultError('ACCOUNT_UNAVAILABLE', 404);
@@ -325,24 +401,24 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
   try {
     if (input.operation === 'create') {
       await rateLimit(env, `vault:create:${p.owner}`, 100, 86400);
-      const ciphertext = await encryptCredential(
-        env,
-        p.owner,
-        action.account_id,
-        service.id,
-        1,
-        {
-          username: input.username!,
-          ...(input.email ? { email: input.email } : {}),
-          password: generatePassword(service.password_length),
-        },
-      );
-      await env.DB.prepare(
-        'INSERT INTO vault_accounts(id,owner_id,service_id,label,ciphertext) VALUES(?,?,?,?,?)',
-      )
-        .bind(action.account_id, p.owner, service.id, input.label!, ciphertext)
-        .run();
-      return await finish('stored');
+      const savedPolicy = await loadSavedPolicy(env, service.id);
+      const opened = await openVaultPassword({
+        passwordPolicy: requestedPolicy,
+        service: { password_length: service.password_length, password_policy: savedPolicy },
+        encrypt: (password) =>
+          encryptCredential(env, p.owner, action.account_id, service.id, 1, {
+            username: input.username!,
+            ...(input.email ? { email: input.email } : {}),
+            password,
+          }),
+      });
+      await env.DB.batch([
+        env.DB.prepare(
+          'INSERT INTO vault_accounts(id,owner_id,service_id,label,ciphertext) VALUES(?,?,?,?,?)',
+        ).bind(action.account_id, p.owner, service.id, input.label!, opened.ciphertext),
+        ...(opened.persist ? [policyUpsertStatement(env, service.id, opened.policy)] : []),
+      ]);
+      return await finish('stored', { passwordLength: opened.policy.length });
     }
     if (input.operation === 'fill') {
       const requestId = uid(),
@@ -381,7 +457,6 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
       ]);
       return await finish('deleted');
     }
-    if (account.pending_ciphertext) throw new VaultError('ROTATION_ALREADY_PENDING', 409);
     const credential = await decryptCredential(
       env,
       p.owner,
@@ -390,22 +465,82 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
       account.version,
       account.ciphertext,
     );
-    const pending = await encryptCredential(
-      env,
-      p.owner,
-      account.id,
-      service.id,
-      account.version + 1,
-      { ...credential, password: generatePassword(service.password_length) },
-    );
-    await env.DB.prepare(
-      "UPDATE vault_accounts SET pending_ciphertext=?,state='rotation_pending' WHERE id=? AND lock_id=?",
-    )
-      .bind(pending, account.id, action.id)
-      .run();
-    return await finish('rotation_pending');
+    const savedPolicy = await loadSavedPolicy(env, service.id);
+    if (input.operation === 'reset') {
+      let ciphertext: string;
+      let passwordLength: number;
+      let source: 'generated' | 'supplied';
+      let persistedPolicy: ResolvedPasswordPolicy | null = null;
+      if (rawPassword === undefined) {
+        const opened = await openVaultPassword({
+          passwordPolicy: requestedPolicy,
+          service: { password_length: service.password_length, password_policy: savedPolicy },
+          encrypt: (password) =>
+            encryptCredential(env, p.owner, account.id, service.id, account.version + 1, {
+              ...credential,
+              password,
+            }),
+        });
+        ciphertext = opened.ciphertext;
+        passwordLength = opened.policy.length;
+        source = 'generated';
+        if (opened.persist) persistedPolicy = opened.policy;
+      } else {
+        const resolved = requestedPolicy
+          ? resolvePasswordPolicy(requestedPolicy, {
+              password_length: service.password_length,
+              password_policy: savedPolicy,
+            })
+          : null;
+        assertSuppliedPassword(
+          rawPassword,
+          resolved
+            ? { min: resolved.policy.minLength, max: resolved.policy.maxLength }
+            : { min: PASSWORD_MIN, max: PASSWORD_MAX },
+        );
+        ciphertext = await sealVaultPassword(rawPassword, (password) =>
+          encryptCredential(env, p.owner, account.id, service.id, account.version + 1, {
+            ...credential,
+            password,
+          }),
+        );
+        passwordLength = rawPassword.length;
+        source = 'supplied';
+        if (resolved?.persist) persistedPolicy = resolved.policy;
+      }
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE vault_accounts SET ciphertext=?,pending_ciphertext=NULL,version=version+1,state='stored' WHERE id=? AND owner_id=? AND lock_id=?",
+        ).bind(ciphertext, account.id, p.owner, action.id),
+        ...(persistedPolicy ? [policyUpsertStatement(env, service.id, persistedPolicy)] : []),
+      ]);
+      return await finish('stored', { passwordLength, source });
+    }
+    if (account.pending_ciphertext) throw new VaultError('ROTATION_ALREADY_PENDING', 409);
+    const opened = await openVaultPassword({
+      passwordPolicy: requestedPolicy,
+      service: { password_length: service.password_length, password_policy: savedPolicy },
+      encrypt: (password) =>
+        encryptCredential(env, p.owner, account.id, service.id, account.version + 1, {
+          ...credential,
+          password,
+        }),
+    });
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE vault_accounts SET pending_ciphertext=?,state='rotation_pending' WHERE id=? AND lock_id=?",
+      ).bind(opened.ciphertext, account.id, action.id),
+      ...(opened.persist ? [policyUpsertStatement(env, service.id, opened.policy)] : []),
+    ]);
+    return await finish('rotation_pending', { passwordLength: opened.policy.length });
   } catch (e) {
-    return await finish('failed', { code: e instanceof VaultError ? e.code : 'UNAVAILABLE' });
+    const code =
+      e instanceof VaultError
+        ? e.code
+        : e instanceof PasswordPolicyError
+          ? e.code
+          : 'UNAVAILABLE';
+    return await finish('failed', { code });
   } finally {
     await env.DB.prepare(
       'UPDATE vault_accounts SET lock_id=NULL WHERE id=? AND owner_id=? AND lock_id=?',
@@ -414,7 +549,7 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
       .run();
   }
   async function finish(status: string, extra: Record<string, unknown> = {}) {
-    const result = {
+    const result = redactVaultResult({
       status,
       ...extra,
       accountId: action!.account_id,
@@ -430,10 +565,51 @@ export async function executeVault(env: Env, p: VaultPrincipal, raw: unknown) {
         action!.account_id,
         sensitive,
       ),
-    };
+    });
     await env.DB.prepare("UPDATE vault_requests SET status='complete',result=? WHERE id=?")
       .bind(JSON.stringify(result), action!.id)
       .run();
     return result;
   }
+}
+
+export async function setOwnerPassword(
+  env: Env,
+  owner: string,
+  actor: string,
+  accountId: string,
+  password: string,
+  confirm: string,
+) {
+  await rateLimit(env, `vault:owner-password:${owner}`, 10);
+  const account = await env.DB.prepare(
+    "SELECT * FROM vault_accounts WHERE id=? AND owner_id=? AND state!='deleted'",
+  )
+    .bind(accountId, owner)
+    .first<VaultAccount>();
+  if (!account?.ciphertext) throw new VaultError('NOT_FOUND', 404);
+  if (!sameSecret(password, confirm)) throw new VaultError('PASSWORD_MISMATCH', 400);
+  assertSuppliedPassword(password, { min: PASSWORD_MIN, max: PASSWORD_MAX });
+  const credential = await decryptCredential(
+    env,
+    owner,
+    account.id,
+    account.service_id,
+    account.version,
+    account.ciphertext,
+  );
+  const ciphertext = await sealVaultPassword(password, (value) =>
+    encryptCredential(env, owner, account.id, account.service_id, account.version + 1, {
+      ...credential,
+      password: value,
+    }),
+  );
+  const updated = await env.DB.prepare(
+    "UPDATE vault_accounts SET ciphertext=?,pending_ciphertext=NULL,version=version+1,state='stored' WHERE id=? AND owner_id=? AND version=? AND state!='deleted' AND lock_id IS NULL RETURNING id",
+  )
+    .bind(ciphertext, account.id, owner, account.version)
+    .first();
+  if (!updated) throw new VaultError('ACCOUNT_UNAVAILABLE', 409);
+  await vaultEvent(env, owner, actor, 'vault.password_set', 'succeeded', account.service_id, account.id);
+  return { ok: true as const, accountId: account.id };
 }

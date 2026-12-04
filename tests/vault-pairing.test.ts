@@ -21,6 +21,8 @@ beforeEach(async () => {
     '0010_agent_vault',
     '0011_vault_website_policy',
     '0012_vault_pairing_inbox',
+    '0013_vault_password_policy',
+    '0014_vault_reset_permission',
   ])
     f.sql.exec(readFileSync(`migrations/${name}.sql`, 'utf8'));
   f.env.LOCAL_DEV = 'false';

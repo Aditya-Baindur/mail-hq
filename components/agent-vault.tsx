@@ -14,6 +14,7 @@ type Service = {
   origin: string;
   enabled: number;
   password_length: number;
+  password_policy?: string | null;
 };
 type Account = {
   id: string;
@@ -74,6 +75,14 @@ type Pairing = {
   device_name: string;
   created_at: string;
 };
+export function passwordChangeBody(password: string, confirm: string) {
+  if (!password || !confirm)
+    return { ok: false as const, error: 'Enter the password in both fields.' };
+  if (password !== confirm) return { ok: false as const, error: 'Those passwords do not match.' };
+  if (password.length < 8 || password.length > 64)
+    return { ok: false as const, error: 'Password must be 8 to 64 characters.' };
+  return { ok: true as const, body: { password, confirm } };
+}
 export function AgentVault() {
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(''),
@@ -93,6 +102,9 @@ export function AgentVault() {
     account: Account;
     operation: 'rotate' | 'delete';
   } | null>(null);
+  const [setPasswordFor, setSetPasswordFor] = useState<Account | null>(null),
+    [newPassword, setNewPassword] = useState(''),
+    [confirmPassword, setConfirmPassword] = useState('');
   const [pairing, setPairing] = useState<Pairing | null>(null),
     [pairServices, setPairServices] = useState<string[]>([]),
     [pairAll, setPairAll] = useState(false),
@@ -220,7 +232,7 @@ export function AgentVault() {
             <RefreshCw size={15} />
           </Button>
         </div>
-        {!modal && !confirm && <ErrorNote message={error} />}
+        {!modal && !confirm && !setPasswordFor && <ErrorNote message={error} />}
         {notice && (
           <p className="text-sm" role="status">
             {notice}
@@ -485,6 +497,19 @@ export function AgentVault() {
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          setError('');
+                          setNewPassword('');
+                          setConfirmPassword('');
+                          setSetPasswordFor(a);
+                        }}
+                      >
+                        Set password
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -1030,6 +1055,90 @@ export function AgentVault() {
                     ? 'Encrypt and save'
                     : 'Generate and save'}
               </Button>
+            </form>
+          </Modal>
+        )}
+        {setPasswordFor && (
+          <Modal
+            title="Set password"
+            subtitle={`${setPasswordFor.label} · ${service(setPasswordFor.service_id)?.origin}`}
+            onClose={() => {
+              if (!busy) {
+                setSetPasswordFor(null);
+                setNewPassword('');
+                setConfirmPassword('');
+                setError('');
+              }
+            }}
+          >
+            <form
+              className="modal-body space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const decision = passwordChangeBody(newPassword, confirmPassword);
+                if (!decision.ok) {
+                  setError(decision.error);
+                  return;
+                }
+                const target = setPasswordFor;
+                void run(async () => {
+                  await mutate(`/accounts/${target.id}/password`, decision.body);
+                  setNewPassword('');
+                  setConfirmPassword('');
+                  setSetPasswordFor(null);
+                }, 'Password updated');
+              }}
+            >
+              <div className="vault-operation-error"><ErrorNote message={error} /></div>
+              <p className="text-sm text-muted-foreground">
+                Replaces the saved password immediately and clears any pending rotation. This does
+                not change the password on the website itself.
+              </p>
+              <label className="block text-sm">
+                New password
+                <Input
+                  required
+                  type="password"
+                  name="password"
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  maxLength={64}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </label>
+              <label className="block text-sm">
+                Confirm password
+                <Input
+                  required
+                  type="password"
+                  name="confirm"
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  maxLength={64}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={busy}>
+                  {busy ? <Spinner /> : null}
+                  Save password
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setSetPasswordFor(null);
+                    setNewPassword('');
+                    setConfirmPassword('');
+                    setError('');
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
             </form>
           </Modal>
         )}

@@ -16,10 +16,12 @@ import { AppError, limitedBody, now, rateLimit, uid, type Env, type Principal } 
 import {
   actionSchema,
   executeVault,
+  setOwnerPassword,
   vaultEvent,
   type VaultPrincipal,
   type VaultAccount,
 } from './vault';
+import { PASSWORD_MAX, PASSWORD_MIN } from './vault/password';
 import { encryptCredential, decryptCredential } from './vault-crypto';
 import { blockedDomain, unblockedWebsiteSql } from './vault-policy';
 const app = new Hono<{ Bindings: Env; Variables: { principal: Principal } }>();
@@ -77,7 +79,7 @@ export async function dashboardVaultPrincipal(
     connection = { id };
   }
   await env.DB.batch(
-    ['create', 'fill', 'rotate', 'delete'].map((op) =>
+    ['create', 'fill', 'rotate', 'reset', 'delete'].map((op) =>
       env.DB.prepare('INSERT OR IGNORE INTO vault_permissions VALUES(?,?,?)').bind(
         connection!.id,
         serviceId,
@@ -100,7 +102,11 @@ app.get('/', async (c) => {
     blocked,
     pairings,
   ] = await Promise.all([
-    c.env.DB.prepare('SELECT * FROM vault_services WHERE owner_id=?').bind(owner).all(),
+    c.env.DB.prepare(
+      'SELECT s.*, p.policy AS password_policy FROM vault_services s LEFT JOIN vault_password_policies p ON p.service_id=s.id WHERE s.owner_id=?',
+    )
+      .bind(owner)
+      .all(),
     c.env.DB.prepare(
       "SELECT id,service_id,label,state,version,last_used_at,created_at FROM vault_accounts WHERE owner_id=? AND state!='deleted' ORDER BY created_at DESC LIMIT 200",
     )
@@ -343,6 +349,27 @@ app.post('/accounts/import', async (c) => {
     id,
   );
   return c.json({ id }, 201);
+});
+app.post('/accounts/:id/password', async (c) => {
+  const parsed = z
+    .object({
+      password: z.string().min(1).max(PASSWORD_MAX),
+      confirm: z.string().min(1).max(PASSWORD_MAX),
+    })
+    .strict()
+    .safeParse(JSON.parse(new TextDecoder().decode(await limitedBody(c.req.raw, 4096))));
+  if (!parsed.success) throw new VaultError('INVALID_PASSWORD', 400);
+  const p = c.get('principal');
+  return c.json(
+    await setOwnerPassword(
+      c.env,
+      p.userId!,
+      p.actor,
+      idSchema.parse(c.req.param('id')),
+      parsed.data.password,
+      parsed.data.confirm,
+    ),
+  );
 });
 app.post('/accounts/:id/rotation', async (c) => {
   const { decision } = await body(

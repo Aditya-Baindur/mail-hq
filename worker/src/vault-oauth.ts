@@ -178,10 +178,10 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers) {
     const fields = services.results
       .map(
         (s) =>
-          `<fieldset><legend>${escape(s.service_key)}</legend>${operations.map((op) => `<label><input type="checkbox" name="permission" value="${s.id}:${op}"> ${op === 'create' ? 'Create saved credentials (does not register a website account)' : op === 'fill' ? 'Request autofill on this exact website' : op === 'rotate' ? 'Request password rotation (human approval)' : op === 'delete' ? 'Request credential deletion (human approval)' : 'Use saved credentials'}</label>`).join('')}</fieldset>`,
+          `<fieldset><legend>${escape(s.service_key)}</legend>${operations.map((op) => `<label><input type="checkbox" name="permission" value="${s.id}:${op}"> ${op === 'create' ? 'Create saved credentials (does not register a website account)' : op === 'fill' ? 'Request autofill on this exact website' : op === 'rotate' ? 'Request password rotation (human approval)' : op === 'reset' ? 'Reset a password (record a site-chosen or generated password)' : op === 'delete' ? 'Request credential deletion (human approval)' : 'Use saved credentials'}</label>`).join('')}</fieldset>`,
       )
       .join('');
-    const allWebsites = `<fieldset><legend>All websites except blocked domains</legend><p>Includes websites added in the future. Your domain blocklist and disabled websites always apply. Passwords fill only on their saved exact website.</p>${operations.map((op) => `<label><input type="checkbox" name="permission" value="*:${op}"> ${op === 'create' ? 'Create saved credentials on new websites' : op === 'fill' ? 'Request autofill on all unblocked websites' : op === 'rotate' ? 'Request password rotation (human approval)' : 'Request credential deletion (human approval)'}</label>`).join('')}</fieldset>`;
+    const allWebsites = `<fieldset><legend>All websites except blocked domains</legend><p>Includes websites added in the future. Your domain blocklist and disabled websites always apply. Passwords fill only on their saved exact website.</p>${operations.map((op) => `<label><input type="checkbox" name="permission" value="*:${op}"> ${op === 'create' ? 'Create saved credentials on new websites' : op === 'fill' ? 'Request autofill on all unblocked websites' : op === 'rotate' ? 'Request password rotation (human approval)' : op === 'reset' ? 'Reset saved passwords on all unblocked websites' : 'Request credential deletion (human approval)'}</label>`).join('')}</fieldset>`;
     consent.headers.set('Content-Type', 'text/html; charset=utf-8');
     consent.headers.set('Referrer-Policy', 'same-origin');
     consent.headers.set('Cache-Control', 'no-store');
@@ -208,7 +208,7 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers) {
   }
   if (form.get('decision') !== 'approve') throw new VaultError('INVALID_REQUEST');
   const selections = z
-    .array(z.string().regex(/^(\*|[a-f0-9-]{36}):(create|fill|rotate|delete)$/))
+    .array(z.string().regex(/^(\*|[a-f0-9-]{36}):(create|fill|rotate|reset|delete)$/))
     .min(1)
     .max(100)
     .parse([...new Set(form.getAll('permission'))]);
