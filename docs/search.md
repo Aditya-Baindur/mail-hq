@@ -12,6 +12,8 @@ D1 FTS5 uses its case-insensitive trigram tokenizer for queries of three or more
 
 Original `.eml`, HTML, attachments and the existing body JSON remain in R2. D1 holds a derived search copy; nothing is removed from the original storage. Opening a message and native IMAP fetch/search behavior remain unchanged. Messages received, sent through the UI/MCP, or saved/submitted through the mail bridge are indexed transactionally with their database records. Metadata changes and deletion update FTS through database triggers.
 
+Message previews use the same readable HTML extraction, falling back to plain text when the HTML contains no readable content. They exclude styles, scripts and document-head text, decode HTML entities, and retain the 200-character limit without splitting surrogate pairs. Original plain-text bodies remain literal; they are not interpreted as HTML.
+
 ## Existing installations
 
 Apply migration `0005_message_search.sql`, deploy the new Worker, and backfill existing bodies:
@@ -20,7 +22,9 @@ Apply migration `0005_message_search.sql`, deploy the new Worker, and backfill e
 npm run search:backfill -- --config wrangler.production.jsonc --remote
 ```
 
-For another installation, select its Wrangler config with explicit account ID, D1 ID and R2 bucket. The script uses Wrangler's authenticated remote bindings, reads R2 bodies into memory and writes only the D1 search tables. It creates no public maintenance endpoint and does not save body content locally. Progress logs contain counts and failed message IDs, never subjects, body text, tokens or passwords.
+For another installation, select its Wrangler config with explicit account ID, D1 ID and R2 bucket. The script uses Wrangler's authenticated remote bindings, reads R2 bodies into memory and writes only derived previews and search data in D1. It creates no public maintenance endpoint and does not save body content locally. Progress logs contain counts and failed message IDs, never subjects, body text, tokens or passwords.
+
+Search version 2 repairs existing previews that contain CSS or encoded HTML entities. After deploying this version, rerun the same backfill command even if version 1 was already complete. Each preview and its search index update in one transaction; the original mail, flags, folders and attachments are preserved. The deployment alone fixes new mail; stored previews need this backfill.
 
 The backfill processes ten messages at a time and records the source body key plus index version. Rerunning skips completed messages and retries failed/missing bodies. Existing metadata search stays available during migration; full body results become available as indexing completes. An old Worker rollback can still store mail, but its new bodies need another backfill after the search-enabled Worker is restored.
 

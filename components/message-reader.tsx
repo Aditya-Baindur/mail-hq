@@ -156,6 +156,7 @@ export function MessageReader({
           <IconButton
             disabled={busy}
             label="Mark as unread"
+            className="reader-read-action"
             onClick={() => onMutate({ isRead: false })}
           >
             <Mail size={17} />
@@ -167,6 +168,10 @@ export function MessageReader({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
+              <DropdownMenuItem className="reader-mobile-action" disabled={busy} onSelect={() => onMutate({ isRead: false })}>
+                <Mail />
+                Mark as unread
+              </DropdownMenuItem>
               <DropdownMenuItem disabled={busy} onSelect={() => onMutate({ folder: 'inbox' })}>
                 <Mail />
                 Move to inbox
@@ -274,6 +279,9 @@ export function MessageReader({
         <article className="mail-reading-document">
           <div className="reader-subject">
             <div>
+              <h2 ref={heading} tabIndex={-1}>
+                <HighlightedText text={m.subject || '(No subject)'} query={findQuery} />
+              </h2>
               <div className="reader-labels">
                 <span className="reader-folder">{m.folder}</span>
                 {thread.length > 1 && <Badge variant="outline">{thread.length} messages</Badge>}
@@ -286,9 +294,6 @@ export function MessageReader({
                   </Badge>
                 )}
               </div>
-              <h2 ref={heading} tabIndex={-1}>
-                <HighlightedText text={m.subject || '(No subject)'} query={findQuery} />
-              </h2>
             </div>
             <IconButton
               disabled={busy}

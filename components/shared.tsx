@@ -77,6 +77,7 @@ export type ComposeData = {
   idempotencyKey: string;
 };
 export type Bootstrap = {
+  cdnAvailable?: boolean;
   isAdmin?: boolean;
   ownerConfigured?: boolean;
   appOrigin?: string;

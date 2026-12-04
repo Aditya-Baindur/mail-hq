@@ -129,7 +129,7 @@ function consentPage(details: ConsentDescription, handle: string, actor: string,
 // End the form submission here. Chrome can apply form-action to the client's
 // entire redirect chain; a separate navigation also prevents resubmitting an
 // already-consumed approval if the callback cannot open automatically.
-function finishConsent(redirectTo: string, headers: Headers) {
+export function finishConsent(redirectTo: string, headers: Headers) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   headers.delete('Location');
   headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -148,13 +148,13 @@ function finishConsent(redirectTo: string, headers: Headers) {
 // verified assertion. Bind consent to that exact session, not just the email.
 // If the secondary consent cookie is absent, the original Access session is
 // still required and must atomically claim the form before cookie recovery.
-async function consentSessionKey(request: Request, handle: string) {
+export async function consentSessionKey(request: Request, handle: string) {
   const assertion = request.headers.get('cf-access-jwt-assertion');
   if (!assertion) throw new AppError(401, 'Sign in through Cloudflare Access and start connecting again.');
   return hash(`access-consent-v1:${handle}:${assertion}`);
 }
 
-async function claimConsent(env: Env, request: Request, handle: string, userId: string) {
+export async function claimConsent(env: Env, request: Request, handle: string, userId: string) {
   const row = await env.DB.prepare('DELETE FROM oauth_consents WHERE handle_hash=? AND user_id=? AND expires_at>? RETURNING handle_hash')
     .bind(await consentSessionKey(request, handle), userId, now()).first();
   if (!row) throw new AppError(400, 'This authorization page expired, was used, or your sign-in session changed. Start connecting again from your app.');

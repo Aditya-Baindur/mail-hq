@@ -1,6 +1,8 @@
 export type Env = {
   [K in keyof Cloudflare.Env]: Cloudflare.Env[K] extends string ? string : Cloudflare.Env[K];
 } & {
+  // Optional integration; portable installations work without this service.
+  CDN?: Fetcher;
   CF_API_TOKEN?: string;
   CONFIG_ENCRYPTION_KEY?: string;
   LOCAL_DEV?: string;
@@ -8,6 +10,11 @@ export type Env = {
   BRIDGE_HOST?: string;
   BRIDGE_SMTP_PORT?: string;
   BRIDGE_API_SECRET?: string;
+  VAULT_MCP_HOST?: string;
+  VAULT_ENCRYPTION_KEY?: string;
+  VAULT_KEY_ID?: string;
+  VAULT_PREVIOUS_KEYS?: string;
+  VAULT_REVEAL_AUD?: string;
 };
 export type Mailbox = {
   id: string;

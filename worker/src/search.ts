@@ -1,7 +1,8 @@
 import { Parser } from 'htmlparser2';
 import { now, type Env } from './model';
 
-export const SEARCH_VERSION = 1;
+// Version 2 also rebuilds previews so old HTML/CSS does not remain in metadata.
+export const SEARCH_VERSION = 2;
 export const SEARCH_QUERY_LENGTH = 200;
 export const SEARCH_CHUNK_LENGTH = 100_000;
 type Body = { text?: string; html?: string };
@@ -28,6 +29,13 @@ export function htmlSearchText(html: string) {
   }, { decodeEntities: true });
   parser.end(html);
   return normalize(parts.join(''));
+}
+
+/** Match the formatted message, with plain text as a fallback for empty HTML. */
+export function messageSnippet(body: Body) {
+  const text = (body.html ? htmlSearchText(body.html) : '') || normalize(body.text || '');
+  // Keep the existing size limit without splitting an emoji's surrogate pair.
+  return text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
 }
 
 export function searchableBody(body: Body) {
@@ -94,7 +102,10 @@ export async function backfillSearchBatch(env: Env, after = '', limit = 10) {
       if ((body.text !== undefined && typeof body.text !== 'string') || (body.html !== undefined && typeof body.html !== 'string')) {
         failed.push({ id: m.id, reason: 'invalid_body' }); continue;
       }
-      await env.DB.batch(messageSearchStatements(env, m.id, m.body_key, body));
+      await env.DB.batch([
+        env.DB.prepare('UPDATE messages SET snippet=? WHERE id=?').bind(messageSnippet(body), m.id),
+        ...messageSearchStatements(env, m.id, m.body_key, body),
+      ]);
       indexed++;
     } catch { failed.push({ id: m.id, reason: 'index_failed' }); }
   }

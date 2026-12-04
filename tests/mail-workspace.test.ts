@@ -65,6 +65,54 @@ async function open(id: string) {
   await act(async () => { host.querySelector<HTMLButtonElement>(`[data-message-id="${id}"]`)!.click(); });
 }
 
+describe('mail workspace task controls', () => {
+  it('focuses mail search with slash and keeps commands on Ctrl+K', async () => {
+    await render();
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })));
+    await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Search mail');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Mail commands');
+  });
+
+  it('lets touch selection replace opening a message until Done', async () => {
+    await render(390);
+    const select = host.querySelector<HTMLButtonElement>('.mail-select-toggle')!;
+    await act(async () => select.click());
+    await open('message-0');
+    expect(host.querySelector('.mail-content')?.getAttribute('data-selecting')).toBe('true');
+    expect(host.querySelector('[data-message-id="message-0"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelector('.mail-plain-body')).toBeNull();
+    await act(async () => select.click());
+    expect(host.querySelector('.inbox-row.is-checked')).toBeNull();
+    await open('message-0');
+    expect(host.querySelector('.mail-plain-body')?.textContent).toBe('Email body 0');
+  });
+
+  it('keeps compact navigation names and read state available to assistive technology', async () => {
+    await render(768);
+    expect(host.querySelector('.sidebar-compose')?.getAttribute('aria-label')).toBe('Compose');
+    expect(host.querySelector('.mail-brand')?.getAttribute('aria-label')).toBe('Mail HQ inbox');
+    expect(host.querySelector('.command-launcher')?.getAttribute('aria-label')).toBe('Open commands');
+    expect(host.querySelector('[data-message-id="message-0"] .sr-only')?.textContent).toBe('Read. ');
+    expect(host.querySelector('.mail-result-count')?.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('announces a failed mail action as an error instead of success', async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (...args) => args[1]?.method === 'PATCH'
+      ? Response.json({ error: 'Could not archive. Please retry.' }, { status: 503 })
+      : originalFetch(...args));
+    await render();
+    await open('message-0');
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Archive · E"]')!.click());
+    expect(host.querySelector('.mail-toast')?.getAttribute('role')).toBe('alert');
+    expect(host.querySelector('.mail-toast')?.getAttribute('data-kind')).toBe('error');
+    expect(host.querySelector('.mail-toast')?.textContent).toContain('Please retry');
+  });
+});
+
 describe('mail split workspace', () => {
   it('restores a mailbox from a direct link', async () => {
     window.history.replaceState(null, '', '/#inbox?mailbox=box');

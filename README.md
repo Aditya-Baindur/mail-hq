@@ -127,3 +127,11 @@ See the [architecture guide](docs/architecture.md) for Mermaid diagrams of the s
 - You can add the dashboard to an iPhone Home Screen. Push notifications and offline support are not implemented.
 
 See [security and operations](docs/security.md), [deliverability notes](docs/deliverability-investigation.md), and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Agent Vault and Chrome autofill
+
+Agent Vault is a native credential vault alongside your mail. Credentials are encrypted in D1 with a separate AES-256-GCM key. Scoped MCP tools generate credentials, list usernames, and queue autofill requests; a paired Chrome extension fills matching website forms without returning passwords through MCP. Email connections receive no vault permissions.
+
+Open **Agent Vault** in the sidebar to manage websites, credentials, agent grants, extension pairings, rotation approvals, and activity. Choose individual websites or explicitly authorize **all websites except blocked domains**; manage the domain blocklist under Websites. Extension pairing requests appear in **Pending browser approvals**, so you can approve the Grok browser from your main machine without signing in on the bot’s computer. Generate the installable extension ZIP with `npm run vault:extension:package`. Follow the [Agent Vault deployment and Grok guide](docs/agent-vault.md) for configuration and installation.
+
+Autofill does not register an account, submit a form, or prove login succeeded. An agent with unrestricted browser debugging or DOM access can read a filled password; the extension cannot hide it from that level of browser control.

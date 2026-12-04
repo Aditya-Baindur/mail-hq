@@ -3,6 +3,7 @@ import { defaultFilter } from 'cmdk';
 import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   Archive,
+  AlertCircle,
   ArrowDown,
   BarChart3,
   Bot,
@@ -11,7 +12,9 @@ import {
   ChevronDown,
   CircleHelp,
   FileText,
+  Globe,
   Inbox,
+  Info,
   Mail,
   MailOpen,
   MoreHorizontal,
@@ -29,6 +32,8 @@ import {
   X,
 } from 'lucide-react';
 import { Activity, Agents, CreateMailbox, Mailboxes, Settings } from './management';
+import { AgentVault } from './agent-vault';
+import { CdnWorkspace } from './cdn-workspace';
 import { Composer } from './composer';
 import { MessageReader } from './message-reader';
 import { SenderAvatar } from './sender-avatar';
@@ -100,6 +105,8 @@ type View =
   | 'spam'
   | 'mailboxes'
   | 'agents'
+  | 'vault'
+  | 'cdn'
   | 'activity'
   | 'settings';
 const folders = [
@@ -127,6 +134,8 @@ function messageDateGroup(value: string) {
 const workspaceViews = [
   { id: 'mailboxes', label: 'Mailboxes', icon: Mail },
   { id: 'agents', label: 'Agents', icon: Bot },
+  { id: 'vault', label: 'Agent Vault', icon: ShieldCheck },
+  { id: 'cdn', label: 'CDN', icon: Globe },
   { id: 'activity', label: 'Statistics', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ] as const;
@@ -148,7 +157,7 @@ const emptyData: Bootstrap = {
   mcpUrl: '',
 };
 type Page = { messages: MailData[]; nextCursor: string | null; total: number };
-type Notice = { text: string; undo?: () => void };
+type Notice = { text: string; undo?: () => void; kind: 'success' | 'error' | 'info' };
 
 export default function Dashboard() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -192,6 +201,7 @@ function MailWorkspace() {
   const [unread, setUnread] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
   const [message, setMessage] = useState<MailData | null>(null);
   const [messageLoading, setMessageLoading] = useState(false);
   const [messageError, setMessageError] = useState('');
@@ -219,9 +229,9 @@ function MailWorkspace() {
   const showingDrafts = view === 'drafts' && !isSearching;
   const title = [...folders, ...workspaceViews].find((f) => f.id === view)?.label || 'Inbox';
   const activeBox = data.mailboxes.find((box) => box.id === mailboxId);
-  const notify = useCallback((text: string, undo?: () => void) => setToast({ text, undo }), []);
+  const notify = useCallback((text: string, undo?: () => void, kind: Notice['kind'] = 'success') => setToast({ text, undo, kind }), []);
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toast.kind === 'error') return;
     const timer = setTimeout(() => setToast(null), toast.undo ? 9000 : 5000);
     return () => clearTimeout(timer);
   }, [toast]);
@@ -235,6 +245,7 @@ function MailWorkspace() {
       setSearch('');
       setUnread(false);
       setChecked(new Set());
+      setSelectionMode(false);
       setOpenMobile(false);
       setLocationReady(true);
     };
@@ -357,7 +368,7 @@ function MailWorkspace() {
             setMessages((old) => old.map((x) => (x.id === m.id ? { ...x, is_read: 1 } : x)));
             void refresh();
           } catch (e) {
-            notify((e as Error).message);
+            notify((e as Error).message, undefined, 'error');
           }
         }
       })
@@ -374,13 +385,14 @@ function MailWorkspace() {
       if (data.domains.some(domain => domain.receiving)) setCreateBox(true);
       else {
         window.location.hash = 'settings';
-        notify('Connect a domain in Settings, then create your first mailbox.');
+        notify('Connect a domain in Settings, then create your first mailbox.', undefined, 'info');
       }
     }
     else setCompose({});
     setOpenMobile(false);
   }, [data.mailboxes, data.domains, setOpenMobile, notify]);
   const changeView = (next: View, nextMailbox = mailboxId) => {
+    setSelectionMode(false);
     const url = workspaceUrl(next, nextMailbox);
     if (window.location.hash !== url) window.history.pushState(null, '', url);
     setView(next);
@@ -458,6 +470,8 @@ function MailWorkspace() {
     if (failed?.status === 'rejected') {
       notify(
         `${succeeded.length ? `${succeeded.length} updated. ` : ''}${failed.reason instanceof Error ? failed.reason.message : 'Some messages could not be updated. Please retry.'}`,
+        undefined,
+        'error',
       );
       return;
     }
@@ -492,7 +506,7 @@ function MailWorkspace() {
                 await Promise.all([latestListLoader.current(), refresh()]);
                 notify('Change undone');
               } catch (e) {
-                notify((e as Error).message);
+                notify((e as Error).message, undefined, 'error');
               }
             })();
           }
@@ -532,8 +546,9 @@ function MailWorkspace() {
         return;
       if (e.key === '/') {
         e.preventDefault();
-        setCommandQuery('');
-        setCommandOpen(true);
+        if (!isMail) changeView('inbox');
+        else if (isMobile && selected) backToList();
+        requestAnimationFrame(() => searchRef.current?.focus());
       }
       if (e.key === 'c') {
         e.preventDefault();
@@ -543,6 +558,7 @@ function MailWorkspace() {
         backToList();
         setOpenMobile(false);
         setChecked(new Set());
+        setSelectionMode(false);
       }
       if (e.key === '?') {
         e.preventDefault();
@@ -598,6 +614,7 @@ function MailWorkspace() {
               <SidebarMenuButton
                 size="lg"
                 className="mail-brand"
+                aria-label="Mail HQ inbox"
                 tooltip="Mail HQ"
                 onClick={() => changeView('inbox')}
               >
@@ -630,7 +647,7 @@ function MailWorkspace() {
           </div>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton className="sidebar-compose" tooltip="Compose · C" onClick={openCompose}>
+              <SidebarMenuButton className="sidebar-compose" aria-label="Compose" tooltip="Compose · C" onClick={openCompose}>
                 <SquarePen />
                 <span>Compose</span>
                 <Kbd className="ml-auto">C</Kbd>
@@ -646,6 +663,7 @@ function MailWorkspace() {
                 <SidebarMenuItem key={id}>
                   <SidebarMenuButton
                     tooltip={`${label} · ${folderCount(id).toLocaleString()} ${id === 'drafts' ? 'drafts' : 'unread'}`}
+                    aria-label={label}
                     isActive={view === id}
                     aria-current={view === id ? 'page' : undefined}
                     onClick={() => changeView(id)}
@@ -665,13 +683,14 @@ function MailWorkspace() {
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton asChild tooltip="AI filters">
-                  <a href="/ai"><Sparkles /><span>AI filters</span></a>
+                  <a href="/ai" aria-label="AI filters"><Sparkles /><span>AI filters</span></a>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              {workspaceViews.map(({ id, label, icon: Icon }) => (
+              {workspaceViews.filter(item => item.id !== 'cdn' || data.cdnAvailable).map(({ id, label, icon: Icon }) => (
                 <SidebarMenuItem key={id}>
                   <SidebarMenuButton
                     tooltip={label}
+                    aria-label={label}
                     isActive={view === id}
                     aria-current={view === id ? 'page' : undefined}
                     onClick={() => changeView(id)}
@@ -712,6 +731,8 @@ function MailWorkspace() {
               variant="ghost"
               size="sm"
               className="command-launcher"
+              aria-label="Open commands"
+              aria-keyshortcuts="Meta+k Control+k"
               onClick={() => {
                 setCommandQuery('');
                 setCommandOpen(true);
@@ -719,7 +740,7 @@ function MailWorkspace() {
             >
               <Search size={15} />
               <span>Commands</span>
-              <Kbd>/</Kbd>
+              <Kbd>⌘ K</Kbd>
             </Button>
             <IconButton label="Keyboard shortcuts" onClick={() => setShortcutHelp(true)}>
               <CircleHelp size={17} />
@@ -737,7 +758,7 @@ function MailWorkspace() {
         {loading ? (
           <MailSkeleton />
         ) : isMail ? (
-          <div className="mail-content" data-message-open={!!selected}>
+          <div className="mail-content" data-message-open={!!selected} data-selecting={selectionMode}>
             <section className="inbox-surface" aria-label="Message list" hidden={isMobile && !!selected}>
               <div className="inbox-heading">
                 <div>
@@ -770,14 +791,7 @@ function MailWorkspace() {
                       setSearch('');
                     }
                   }}
-                  onChange={(e) => {
-                    if (e.target.value.startsWith('/')) {
-                      setCommandQuery(e.target.value.slice(1));
-                      setCommandOpen(true);
-                      return;
-                    }
-                    setQuery(e.target.value);
-                  }}
+                  onChange={(e) => setQuery(e.target.value)}
                 />
                 {query ? (
                   <IconButton label="Clear search" onClick={() => setQuery('')}>
@@ -791,6 +805,7 @@ function MailWorkspace() {
                 <div className="inbox-control-group">
                   {!showingDrafts && (
                     <Checkbox
+                      className="mail-select-all"
                       aria-label="Select all loaded messages"
                       checked={allChecked ? true : checkedMessages.length ? 'indeterminate' : false}
                       onCheckedChange={(value) =>
@@ -840,7 +855,7 @@ function MailWorkspace() {
                       onValueChange={(v) => setUnread(v === 'unread')}
                     >
                       <TabsList>
-                        <TabsTrigger value="all">All mail</TabsTrigger>
+                        <TabsTrigger value="all">All</TabsTrigger>
                         <TabsTrigger value="unread">Unread</TabsTrigger>
                       </TabsList>
                     </Tabs>
@@ -849,11 +864,22 @@ function MailWorkspace() {
                   )}
                 </div>
                 <div className="inbox-control-group">
-                  <span className="mail-result-count" role="status">
+                  <span className="mail-result-count sr-only" role="status" aria-live="polite" aria-atomic="true">
                     {totalCount === null
                       ? 'Loading…'
                       : `${totalCount.toLocaleString()} ${totalCount === 1 ? 'message' : 'messages'}`}
                   </span>
+                  {!showingDrafts && <Button
+                    variant="ghost"
+                    size="sm"
+                    className="mail-select-toggle"
+                    aria-pressed={selectionMode}
+                    disabled={!messages.length || busy}
+                    onClick={() => {
+                      setSelectionMode(value => !value);
+                      setChecked(new Set());
+                    }}
+                  >{selectionMode ? 'Done' : 'Select'}</Button>}
                   <IconButton label="Refresh mail" disabled={listLoading} onClick={refreshAll}>
                     {listLoading ? <Spinner /> : <RefreshCw size={15} />}
                   </IconButton>
@@ -926,9 +952,15 @@ function MailWorkspace() {
                         className="mail-row-open"
                         data-message-id={m.id}
                         aria-current={selected === m.id ? 'true' : undefined}
-                        aria-controls="mail-reading-pane"
-                        onClick={() => openMessage(m.id)}
+                        aria-controls={selectionMode ? undefined : 'mail-reading-pane'}
+                        aria-pressed={selectionMode ? checked.has(m.id) : undefined}
+                        onClick={() => selectionMode ? setChecked(old => {
+                          const next = new Set(old);
+                          if (next.has(m.id)) next.delete(m.id); else next.add(m.id);
+                          return next;
+                        }) : openMessage(m.id)}
                       >
+                        <span className="sr-only">{m.is_read ? 'Read. ' : 'Unread. '}</span>
                         <SenderAvatar
                           className="row-avatar"
                           name={m.folder === 'sent' ? undefined : m.sender_name}
@@ -945,7 +977,7 @@ function MailWorkspace() {
                               }
                             />
                           </span>
-                          {!m.is_read && <span className="mail-unread-dot" />}
+                          {!m.is_read && <span className="mail-unread-dot" aria-hidden="true" />}
                         </span>
                         <span className="row-content">
                           <strong>
@@ -1168,6 +1200,10 @@ function MailWorkspace() {
           />
         ) : view === 'agents' ? (
           <Agents mailboxes={data.mailboxes} mcpUrl={data.mcpUrl} notify={notify} />
+        ) : view === 'vault' ? (
+          <AgentVault />
+        ) : view === 'cdn' ? (
+          <CdnWorkspace available={!!data.cdnAvailable} />
         ) : view === 'activity' ? (
           <Activity />
         ) : (
@@ -1275,7 +1311,7 @@ function MailWorkspace() {
           )}
           <CommandSeparator />
           <CommandGroup heading="Go to">
-            {[...folders, ...workspaceViews].map(({ id, icon: Icon, label }) => (
+            {[...folders, ...workspaceViews].filter(item => item.id !== 'cdn' || data.cdnAvailable).map(({ id, icon: Icon, label }) => (
               <CommandItem
                 value={id}
                 keywords={[`go ${label}`]}
@@ -1385,8 +1421,8 @@ function MailWorkspace() {
         />
       )}
       {toast && (
-        <div className="mail-toast" role="status">
-          <Check size={17} />
+        <div className="mail-toast" data-kind={toast.kind} role={toast.kind === 'error' ? 'alert' : 'status'}>
+          {toast.kind === 'error' ? <AlertCircle size={17} /> : toast.kind === 'info' ? <Info size={17} /> : <Check size={17} />}
           <span>{toast.text}</span>
           {toast.undo && (
             <Button
@@ -1414,7 +1450,7 @@ function MailWorkspace() {
         >
           <div className="shortcut-list">
             {[
-              ['/', 'Open commands'],
+              ['/', 'Search mail'],
               ['⌘ / Ctrl K', 'Open commands'],
               ['⌘ / Ctrl B', 'Toggle sidebar'],
               ['C', 'Compose a message'],

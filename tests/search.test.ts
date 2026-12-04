@@ -210,6 +210,31 @@ describe('full-message search', () => {
 });
 
 describe('existing-mail backfill', () => {
+  it('repairs version-one previews and their search metadata without changing original mail', async () => {
+    const body = { html: '<style>obsoletecssneedle { color: red; }</style><p>Hello&nbsp;there &amp; welcome.</p>' };
+    const key = legacy('old-preview', body);
+    await f.env.DB.batch(messageSearchStatements(f.env, 'old-preview', key, body));
+    f.sql.prepare('UPDATE messages SET snippet=? WHERE id=?').run('obsoletecssneedle Hello&nbsp;there &amp; welcome.', 'old-preview');
+    f.sql.prepare('UPDATE message_search_state SET version=1 WHERE message_id=?').run('old-preview');
+    const original = new Map(f.objects);
+    expect((await listMessages(f.env, agent, { q: 'obsoletecssneedle' })).total).toBe(1);
+    expect(await backfillSearchBatch(f.env)).toMatchObject({ indexed: 1, failed: [] });
+    expect((await listMessages(f.env, agent, {})).messages[0].snippet).toBe('Hello there & welcome.');
+    expect((await listMessages(f.env, agent, { q: 'obsoletecssneedle' })).total).toBe(0);
+    expect((await listMessages(f.env, agent, { q: 'Hello there & welcome.' })).total).toBe(1);
+    expect(f.objects).toEqual(original);
+    expect(await backfillSearchBatch(f.env)).toMatchObject({ indexed: 0, failed: [] });
+  });
+  it('rolls back preview repair when indexing fails so a retry can complete it', async () => {
+    legacy('retry-preview', { html: '<p>Readable preview</p>' });
+    f.sql.exec("CREATE TRIGGER fail_preview_index BEFORE INSERT ON message_search_chunks WHEN new.part>0 BEGIN SELECT RAISE(ABORT,'test failure'); END");
+    expect(await backfillSearchBatch(f.env)).toMatchObject({ indexed: 0, failed: [{ id: 'retry-preview', reason: 'index_failed' }] });
+    expect(f.sql.prepare('SELECT snippet FROM messages WHERE id=?').get('retry-preview')?.snippet).toBe('Old preview');
+    expect(f.sql.prepare('SELECT COUNT(*) AS n FROM message_search_state').get()?.n).toBe(0);
+    f.sql.exec('DROP TRIGGER fail_preview_index');
+    expect(await backfillSearchBatch(f.env)).toMatchObject({ indexed: 1, failed: [] });
+    expect(f.sql.prepare('SELECT snippet FROM messages WHERE id=?').get('retry-preview')?.snippet).toBe('Readable preview');
+  });
   it('resumes in bounded batches, retries missing bodies and preserves original storage', async () => {
     legacy('a', { text: prefix + 'historicalbodyneedle' });
     const missing = legacy('b');
@@ -229,11 +254,12 @@ describe('existing-mail backfill', () => {
     expect((await listMessages(f.env, agent, { q: 'Recovered history' })).total).toBe(1);
   });
   it('invalidates stale bodies and reindexes a changed source', async () => {
-    legacy('a', { text: 'Originalbodyneedle' });
+    // Keep the body-only match beyond the rebuilt preview's metadata index.
+    legacy('a', { text: prefix + 'Originalbodyneedle' });
     await backfillSearchBatch(f.env);
     f.sql.prepare('UPDATE messages SET body_key=? WHERE id=?').run('replacement', 'a');
     expect((await listMessages(f.env, agent, { q: 'Originalbodyneedle' })).total).toBe(0);
-    f.objects.set('replacement', new TextEncoder().encode(JSON.stringify({ text: 'Replacementbodyneedle' })));
+    f.objects.set('replacement', new TextEncoder().encode(JSON.stringify({ text: prefix + 'Replacementbodyneedle' })));
     await backfillSearchBatch(f.env);
     expect((await listMessages(f.env, agent, { q: 'Replacementbodyneedle' })).total).toBe(1);
   });

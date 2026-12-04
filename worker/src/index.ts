@@ -1,3 +1,8 @@
+import { handleVaultApi } from './vault-api';
+import { canManageCdn, handleCdn } from './cdn';
+import { handleVaultOAuth } from './vault-oauth';
+import { handleVaultExtension } from './vault-extension';
+import { handleVaultReveal } from './vault-reveal';
 import { connectDomain, connectDomainSchema, domainEnv, receiveRelay } from './personal-domains';
 import { accountPrincipal, ownedResource, requireAdmin } from './accounts';
 import { Hono } from 'hono';
@@ -71,6 +76,7 @@ const json = async <T extends z.ZodType>(request: Request, schema: T) => {
     throw e;
   }
 };
+app.all('/api/cdn/*', c => handleCdn(c.req.raw, c.env, c.get('principal')));
 app.get('/api/billing', async c => c.json(await billingSummary(c.env, c.get('principal'), c.req.query('month'))));
 app.post('/api/billing/expenses', async c => c.json(await addExpense(c.env, c.get('principal'), await json(c.req.raw, expenseSchema)), 201));
 app.delete('/api/billing/expenses/:id', async c => c.json(await deleteExpense(c.env, c.get('principal'), z.string().uuid().parse(c.req.param('id')))));
@@ -112,6 +118,7 @@ app.get('/api/bootstrap', async (c) => {
   ]);
   return c.json({
     isAdmin: !!c.get('principal').isAdmin,
+    cdnAvailable: canManageCdn(c.env, c.get('principal')),
     ownerConfigured: !!c.env.OWNER_EMAIL || c.env.LOCAL_DEV === 'true',
     mailboxes: boxes.results,
     domains: domains.results,
@@ -433,6 +440,13 @@ export async function fetchApi(
     .filter(Boolean);
   if (redirects.includes(url.hostname))
     return Response.redirect(`${env.APP_ORIGIN}${url.pathname}${url.search}`, 308);
+  if (env.VAULT_MCP_HOST && env.VAULT_MCP_HOST !== env.MCP_HOST && url.hostname === env.VAULT_MCP_HOST) {
+    if (['/vault/extension','/vault/extension/register'].includes(url.pathname)) return handleVaultExtension(request, env);
+    return handleVaultOAuth(request, env, ctx);
+  }
+  if (url.origin === env.APP_ORIGIN && url.pathname === '/vault/oauth/authorize') return handleVaultOAuth(request, env, ctx);
+  if (url.origin === env.APP_ORIGIN && url.pathname === '/vault/reveal') return handleVaultReveal(request, env);
+  if (url.pathname === '/api/vault' || url.pathname.startsWith('/api/vault/')) return handleVaultApi(request, env, ctx);
   if (url.hostname === env.MCP_HOST) {
     if (url.pathname.startsWith('/inbound/')) return receiveRelay(request, env, url.pathname.slice('/inbound/'.length));
     if (url.pathname === '/bridge/v1') return handleBridge(request, env);

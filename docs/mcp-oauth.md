@@ -71,6 +71,10 @@ The three permissions are independent. ADMIN configures the connected mailbox's 
 
 Existing manual tokens remain available under **Create manual token**, with READ, WRITE and ADMIN checkboxes. Apple Mail credentials and OAuth connections are separate.
 
+The connection name you enter is also the server name in the generated MCP configuration. **Copy config** copies a Cursor configuration using `Bearer ${env:MY_APP_MAIL_KEY}`; **Copy key** copies the matching `MY_APP_MAIL_KEY=mhq_…` environment assignment. The key name is derived from your connection name, so `My App` becomes `MY_APP_MAIL_KEY`.
+
+Add the server to `.cursor/mcp.json` (or `~/.cursor/mcp.json` for all projects). Add `export` before the copied environment assignment in your shell profile, then restart Cursor. Cursor's remote MCP servers read the shell or system environment; they do not load an `.env` file through `envFile`. See [Cursor's configuration documentation](https://cursor.com/docs/mcp#config-interpolation). Save the key before closing the dialog; it is only displayed once.
+
 ## Natural-language AI filters
 
 The separate dashboard page **/ai** and MCP use the same saved Clef filters. Create a filter with ADMIN:
@@ -123,3 +127,9 @@ Protocol endpoints on the MCP origin:
 Tests use signed Access JWT fixtures, the real OAuth provider and isolated D1/KV stores. They do not send mail. Complete browser approval in each installed app to verify its account-specific connection.
 
 References: [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), [Cloudflare OAuth provider](https://github.com/cloudflare/workers-oauth-provider), [OpenAI authentication](https://developers.openai.com/plugins/build/auth), [Cursor MCP](https://cursor.com/docs/context/mcp).
+
+## Agent Vault
+
+Use a separate OAuth connection at `https://<VAULT_MCP_HOST>/vault/mcp`. Vault scopes and website/operation grants are independent of all mailbox connections. The agent can create encrypted credentials, list usernames and request autofill from the paired Chrome extension. It cannot retrieve passwords through MCP. See the [complete Grok and extension example](agent-vault.md#grok-integration-example).
+
+Agent Vault consent supports per-operation **All websites except blocked domains** permissions even before a website is configured. All boxes start unchecked. These grants are separate from selected-website grants and do not broaden existing connections. Reconnect to approve broader access; domain blocks and disabled websites override both modes.

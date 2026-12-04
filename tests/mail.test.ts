@@ -52,10 +52,30 @@ describe('mail delivery and storage', () => {
     expect(result.messages).toHaveLength(1);
     const mail = await getMessage(env, agent, result.messages[0].id);
     expect(mail.text).toContain('Here is the document');
+    expect(mail.snippet).toBe('Here is the document.');
     expect(mail.attachments).toHaveLength(1);
     expect(objects.size).toBe(3);
     expect(Object.keys(mail)).not.toContain('body_key');
     expect(Object.keys(mail)).not.toContain('raw_key');
+  });
+  it.each([false, true])('uses readable HTML for incoming previews (multipart: %s)', async (multipart) => {
+    const { env } = fixture();
+    const html = '<head><title>Internal title</title><style>body { color: red; }</style></head>' +
+      '<p>Thanks&nbsp;for <b>apply</b>ing &amp; welcome &#x1f44b;.</p>' +
+      '<script>hiddenScript()</script><template>Hidden template</template><p>Next steps.</p>';
+    const content = multipart
+      ? 'Content-Type: multipart/alternative; boundary="preview"\r\n\r\n' +
+        '--preview\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlease read the HTML version.\r\n' +
+        '--preview\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' + html + '\r\n--preview--'
+      : 'Content-Type: text/html; charset=utf-8\r\n\r\n' + html;
+    const raw = 'From: Alice <alice@example.com>\r\nTo: research@example.com\r\n' +
+      'Subject: Readable preview\r\nMIME-Version: 1.0\r\n' + content;
+    await receiveEmail({ from: 'alice@example.com', to: 'research@example.com',
+      rawSize: new TextEncoder().encode(raw).length, raw: new Blob([raw]).stream(), setReject: vi.fn(),
+    } as unknown as ForwardableEmailMessage, env);
+    const result = await listMessages(env, agent, {});
+    expect(result.messages[0].snippet).toBe('Thanks for applying & welcome 👋. Next steps.');
+    expect((await getMessage(env, agent, result.messages[0].id)).html).toContain(html);
   });
   it('rejects unknown recipients without retaining their message', async () => {
     const { env, objects } = fixture();
@@ -74,6 +94,20 @@ describe('mail delivery and storage', () => {
       from: { email: 'research@example.com' },
     });
     expect(sql.prepare('SELECT status FROM messages').get()?.status).toBe('accepted');
+  });
+  it.each([
+    { text: 'Plain fallback', html: '<style>body { color: red; }</style><img src="https://example.com/pixel">', preview: 'Plain fallback' },
+    { text: '  Literal <b>text</b> &amp;  \n stays literal.  ', html: undefined, preview: 'Literal <b>text</b> &amp; stays literal.' },
+    { text: 'x'.repeat(199) + '👋 ending', html: undefined, preview: 'x'.repeat(199) },
+    { text: 'Plain alternative', html: '<p>Hello&nbsp;<strong>world</strong> &amp; welcome.</p>', preview: 'Hello world & welcome.' },
+  ])('stores a readable, bounded sent preview: $preview', async ({ text, html, preview }) => {
+    const { env } = fixture();
+    await sendMail(env, agent, { ...input(), text, html });
+    const sent = await listMessages(env, agent, { folder: 'sent' });
+    const mail = await getMessage(env, agent, sent.messages[0].id);
+    expect(mail.snippet).toBe(preview);
+    expect(mail.text).toBe(text);
+    expect(mail.html).toBe(html);
   });
   it('preserves reply threading without crossing mailboxes', async () => {
     const { env, send } = fixture();

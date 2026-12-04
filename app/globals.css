@@ -3,6 +3,7 @@
 @import './ai-workspace.css';
 @import './billing.css';
 @import './agents.css';
+@import './cdn.css';
 
 @custom-variant dark (&:is(.dark *));
 @source '../components';
@@ -58,16 +59,16 @@
 :root {
   --bg: #fff;
   --paper: #fff;
-  --sidebar: #fafafa;
+  --sidebar: #f4f4f4;
   --ink: #171717;
   --muted: #666;
   --subtle: #666;
-  --line: #eaeaea;
+  --line: #e4e4e4;
   --input-line: #d9d9d9;
-  --hover: #f2f2f2;
+  --hover: #ebebeb;
   --accent: #171717;
   --accent-hover: #333;
-  --focus: #0070f3;
+  --focus: #404040;
   --success: #0a7f45;
   --warning: #a35200;
   --danger: #e00000;

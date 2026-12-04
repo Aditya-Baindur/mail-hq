@@ -21,6 +21,13 @@ async function append(folder='inbox',raw=mime(),login=a) {
   expect(r.status).toBe(200); return r.data as {id:string;uid:number};
 }
 describe('mail-app bridge',()=>{
+  it('creates readable previews for HTML-only mail saved through IMAP',async()=>{
+    const raw=Buffer.from('From: friend@example.net\r\nTo: research@example.com\r\nSubject: HTML preview\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<head><style>body { margin: 0; }</style></head><p>Hello&nbsp;from &amp; beyond.</p>').toString('base64');
+    const saved=await append('inbox',raw);
+    expect(f.sql.prepare('SELECT snippet FROM messages WHERE id=?').get(saved.id)?.snippet).toBe('Hello from & beyond.');
+    expect((await call({action:'raw',uid:saved.uid})).data.raw).toBe(raw);
+    expect(f.send).not.toHaveBeenCalled();
+  });
   it('separates mail-app credentials, requires both credentials, and applies revocation to existing sessions',async()=>{
     expect((await call({action:'login'})).status).toBe(200);
     expect((await call({action:'login'},a,'wrong')).status).toBe(401);

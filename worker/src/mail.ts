@@ -1,7 +1,7 @@
 import { sendDomainEmail } from './personal-domains';
 import PostalMime from 'postal-mime';
 import { z } from 'zod';
-import { messageSearchFilter, messageSearchStatements } from './search';
+import { messageSearchFilter, messageSearchStatements, messageSnippet } from './search';
 import { discardInactiveMailboxWrites } from './storage';
 import {
   AppError,
@@ -227,7 +227,7 @@ export async function sendMail(env: Env, p: Principal, data: SendInput) {
         JSON.stringify(data.cc),
         JSON.stringify(data.bcc),
         data.subject,
-        data.text.slice(0, 200),
+        messageSnippet(data),
         bodyKey,
         original?.message_id || null,
         original?.refs || '',
@@ -390,9 +390,7 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
       JSON.stringify(parsed.cc?.map((a) => ('address' in a ? a.address : a.name)) || []),
       parsed.replyTo?.find((a) => 'address' in a)?.address || null,
       parsed.subject || '(No subject)',
-      (parsed.text || parsed.html?.replace(/<[^>]*>/g, ' ') || '')
-        .replace(/\s+/g, ' ')
-        .slice(0, 200),
+      messageSnippet(parsed),
       bodyKey,
       rawKey,
       parsed.messageId || null,

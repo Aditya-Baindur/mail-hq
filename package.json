@@ -16,7 +16,9 @@
     "bundle:api": "esbuild worker/src/index.ts --bundle --format=esm --platform=browser --external:cloudflare:* --outfile=dist/api.js",
     "deploy:local": "npm run build && npm run deploy",
     "build:production": "MAIL_HQ_CONFIG=wrangler.production.jsonc vite build",
-    "deploy:production": "npm run build:production && wrangler d1 migrations apply DB --remote --config wrangler.production.jsonc && wrangler deploy --config dist/server/wrangler.json"
+    "deploy:production": "npm run build:production && wrangler d1 migrations apply DB --remote --config wrangler.production.jsonc && wrangler deploy --config dist/server/wrangler.json",
+    "vault:extension:package": "node scripts/package-vault-extension.mjs",
+    "test:vault:browser": "npm --prefix extension test"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.2.3",

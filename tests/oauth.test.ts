@@ -452,3 +452,78 @@ describe('MCP OAuth tokens and mailbox permissions', () => {
     expect((await rpc(access)).status).toBe(200);
   });
 });
+
+describe('Agent Vault OAuth isolation', () => {
+  const vaultIssuer = 'https://vault.mail.example.com', vaultResource = `${vaultIssuer}/vault/mcp`;
+  const vaultService = '10000000-0000-4000-8000-000000000001';
+  beforeEach(async () => {
+    const { readFileSync } = await import('node:fs');
+    fixture.sql.exec(readFileSync('migrations/0010_agent_vault.sql', 'utf8'));
+    fixture.sql.exec(readFileSync('migrations/0011_vault_website_policy.sql', 'utf8'));
+    fixture.env.VAULT_MCP_HOST = 'vault.mail.example.com';
+    fixture.sql.prepare('INSERT INTO users(id) VALUES(?)').run('owner@example.net');
+    fixture.sql.prepare('INSERT INTO vault_services(id,owner_id,service_key,origin) VALUES(?,?,?,?)').run(vaultService,'owner@example.net','example','https://example.com');
+  });
+  async function vaultConnect(allWebsites = false) {
+    const reg = await request(`${vaultIssuer}/oauth/register`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_name:'Grok vault test',redirect_uris:['http://127.0.0.1:1455/callback'],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
+    expect(reg.status,await reg.clone().text()).toBe(201);
+    const client = await reg.json() as {client_id:string}, verifier=secret(), jwt=await session();
+    const query=new URLSearchParams({client_id:client.client_id,redirect_uri:'http://127.0.0.1:1455/callback',response_type:'code',resource:vaultResource,scope:'vault:list vault:create vault:use offline_access',state:'vault-state',code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
+    const page=await request(`${app}/vault/oauth/authorize?${query}`,{headers:{'cf-access-jwt-assertion':jwt}});
+    const html=await page.text();expect(page.status,html).toBe(200);expect(html).toContain('Agent Vault');expect(html).not.toContain('name="mailboxId"');
+    const handle=html.match(/name="handle" value="([^"]+)"/)![1];
+    expect(html).toContain('All websites except blocked domains');
+    expect(html).not.toContain('checked');
+    const form=new URLSearchParams({handle,decision:'approve'});form.append('permission',`${allWebsites ? '*' : vaultService}:create`);form.append('permission',`${allWebsites ? '*' : vaultService}:fill`);
+    const approved=await request(`${app}/vault/oauth/authorize`,{method:'POST',headers:{Origin:app,'Content-Type':'application/x-www-form-urlencoded','cf-access-jwt-assertion':jwt,Cookie:page.headers.get('set-cookie')!.split(';')[0]},body:form});
+    const callback=await callbackURL(approved);
+    const exchanged=await request(`${vaultIssuer}/oauth/token`,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,redirect_uri:'http://127.0.0.1:1455/callback',code:callback.searchParams.get('code')!,code_verifier:verifier,resource:vaultResource})});
+    expect(exchanged.status,await exchanged.clone().text()).toBe(200);return exchanged.json() as Promise<{access_token:string;refresh_token:string}>;
+  }
+  async function vaultRpc(token:string){return request(vaultResource,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})});}
+  it('uses separate discovery and PKCE consent, and exposes the extension capability tools',async()=>{
+    const metadata=await (await request(`${vaultIssuer}/.well-known/oauth-protected-resource/vault/mcp`)).json();expect(metadata).toMatchObject({resource:vaultResource,authorization_servers:[vaultIssuer]});
+    const tokens=await vaultConnect();const result=await vaultRpc(tokens.access_token);expect(result.status).toBe(200);const text=await result.text();expect(text).toContain('vault_request_fill');expect(text).not.toContain('send_mail');
+  });
+  it('rejects email tokens at the vault and vault tokens at the email endpoint',async()=>{
+    const email=await connect(),vault=await vaultConnect();expect((await vaultRpc(email.access_token)).status).toBe(401);expect((await rpc(vault.access_token)).status).toBe(401);
+  });
+  it('revokes vault connections immediately without revoking the email connection',async()=>{
+    const email=await connect(),vault=await vaultConnect();fixture.sql.exec("UPDATE vault_connections SET revoked_at='2026-10-19T00:00:00Z'");expect((await vaultRpc(vault.access_token)).status).toBe(401);expect((await rpc(email.access_token)).status).toBe(200);
+  });
+  it('can consent to all unblocked websites with no configured services',async()=>{
+    fixture.sql.exec('DELETE FROM vault_services');
+    const tokens=await vaultConnect(true);
+    expect((await vaultRpc(tokens.access_token)).status).toBe(200);
+    expect(fixture.sql.prepare('SELECT operation FROM vault_all_websites_permissions ORDER BY operation').all()).toEqual([{operation:'create'},{operation:'fill'}]);
+    expect(fixture.sql.prepare('SELECT * FROM vault_permissions').all()).toEqual([]);
+  });
+  it('does not add all-websites access to an individual-website consent',async()=>{
+    await vaultConnect();
+    expect(fixture.sql.prepare('SELECT * FROM vault_all_websites_permissions').all()).toEqual([]);
+  });
+});
+
+describe('Agent Vault owner reveal',()=>{
+  const service='10000000-0000-4000-8000-000000000001',account='40000000-0000-4000-8000-000000000001',marker='SYNTHETIC_OWNER_REVEAL_SECRET';
+  beforeEach(async()=>{
+    const {readFileSync}=await import('node:fs');fixture.sql.exec(readFileSync('migrations/0010_agent_vault.sql','utf8'));
+    fixture.env.VAULT_ENCRYPTION_KEY=btoa(String.fromCharCode(...randomBytes(32)));fixture.env.VAULT_KEY_ID='v1';fixture.env.VAULT_REVEAL_AUD='separate-reveal-audience';
+    fixture.sql.prepare('INSERT INTO users(id) VALUES(?)').run('owner@example.net');fixture.sql.prepare('INSERT INTO vault_services(id,owner_id,service_key,origin) VALUES(?,?,?,?)').run(service,'owner@example.net','example','https://example.com');
+    const {encryptCredential}=await import('../worker/src/vault-crypto');const cipher=await encryptCredential(fixture.env,'owner@example.net',account,service,1,{username:'owner-user',password:marker});
+    fixture.sql.prepare('INSERT INTO vault_accounts(id,owner_id,service_id,label,ciphertext) VALUES(?,?,?,?,?)').run(account,'owner@example.net',service,'test-account',cipher);
+  });
+  async function revealSession(email='owner@example.net'){
+    return new SignJWT({email,type:'app'}).setProtectedHeader({alg:'RS256',kid:'oauth-test-key'}).setJti(crypto.randomUUID()).setIssuer(fixture.env.ACCESS_TEAM_DOMAIN).setAudience(fixture.env.VAULT_REVEAL_AUD!).setSubject(email).setIssuedAt().setExpirationTime('5m').sign(keys.privateKey);
+  }
+  it('requires a separate Access audience, ownership, exact session and one-use confirmation',async()=>{
+    const url=`${app}/vault/reveal?account=${account}`;
+    expect((await request(url,{headers:{'cf-access-jwt-assertion':await session()}})).status).toBe(403);
+    expect((await request(url,{headers:{'cf-access-jwt-assertion':await revealSession('other@example.net')}})).status).toBe(403);
+    const jwt=await revealSession(),page=await request(url,{headers:{'cf-access-jwt-assertion':jwt}}),html=await page.text();expect(page.status).toBe(200);expect(html).not.toContain(marker);const nonce=html.match(/name="nonce" value="([^"]+)"/)![1];
+    const submit=(assertion:string)=>request(url,{method:'POST',headers:{Origin:app,'Content-Type':'application/x-www-form-urlencoded','cf-access-jwt-assertion':assertion},body:new URLSearchParams({nonce,mode:'export'})});
+    expect((await submit(await revealSession())).status).toBe(403);
+    const exported=await submit(jwt);expect(exported.status).toBe(200);expect(exported.headers.get('cache-control')).toBe('no-store');expect(exported.headers.get('content-disposition')).toContain('attachment');expect(await exported.text()).toContain(marker);
+    expect((await submit(jwt)).status).toBe(403);expect(JSON.stringify(fixture.sql.prepare('SELECT * FROM vault_events').all())).not.toContain(marker);
+  });
+});

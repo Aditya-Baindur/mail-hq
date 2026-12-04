@@ -3,7 +3,7 @@ import PostalMime from 'postal-mime';
 import { z } from 'zod';
 import { AppError, audit, hash, limitedBody, mailbox, now, rateLimit, uid, type Attachment, type Env, type Mailbox, type Message } from './model';
 import { b64, buildMime } from './mime';
-import { messageSearchStatements } from './search';
+import { messageSearchStatements, messageSnippet } from './search';
 import { discardInactiveMailboxWrites } from './storage';
 
 export const folders = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash'] as const;
@@ -148,7 +148,7 @@ async function persistMime(env: Env, box: Mailbox, raw: Uint8Array, folder: stri
     statements.unshift(env.DB.prepare(`INSERT INTO messages(id,mailbox_id,thread_id,direction,folder,sender,sender_name,recipients,cc,bcc,reply_to,subject,snippet,body_key,raw_key,message_id,in_reply_to,refs,dedupe_key,is_read,starred,status,size,created_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, box.id, id, folder === 'sent' ? 'outbound' : 'inbound', folder,
       parsed.from?.address || box.address, parsed.from?.name || '', JSON.stringify(addresses(parsed.to)), JSON.stringify(addresses(parsed.cc)), JSON.stringify(addresses(parsed.bcc)),
-      addresses(parsed.replyTo)[0] || null, parsed.subject || '', (parsed.text || '').slice(0,200), bodyKey, rawKey, parsed.messageId || null, parsed.inReplyTo || null, parsed.references || '',
+      addresses(parsed.replyTo)[0] || null, parsed.subject || '', messageSnippet(parsed), bodyKey, rawKey, parsed.messageId || null, parsed.inReplyTo || null, parsed.references || '',
       opts.dedupe || null, flags.includes('\\Seen') ? 1 : 0, flags.includes('\\Flagged') ? 1 : 0, opts.sending ? 'sending' : folder === 'sent' ? 'accepted' : 'received', raw.length, date));
     statements.push(...messageSearchStatements(env, id, bodyKey, { text: parsed.text, html: parsed.html }));
   }

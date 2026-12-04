@@ -1,9 +1,13 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { ArrowLeft, ArrowRight, Bot, Inbox, Plus, RefreshCw, Sparkles, Square, Trash2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { TooltipProvider } from './ui/tooltip';
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from './ui/alert-dialog';
 import { EmailPreview } from './message-reader';
 import { api, dateLabel, ErrorNote, Modal, Spinner, type Bootstrap, type Mail } from './shared';
 
@@ -11,6 +15,11 @@ type Filter = { id: string; mailbox_id: string; name: string; instructions: stri
 type Stats = { total: number; checked: number; pending: number; matched: number; truncated: number };
 type Results = { filter: { id: string; name: string; version: number }; stats: Stats; messages: (Mail & { probability: number })[]; nextOffset: number | null };
 const initial = { name: '', instructions: '', mailboxId: '', folder: 'inbox', threshold: 0.8 };
+type Form = typeof initial;
+type Transition = { kind: 'filter'; id: string | null } | { kind: 'link'; href: string };
+const filterForm = (filter: Filter): Form => ({ name: filter.name, instructions: filter.instructions, mailboxId: filter.mailbox_id, folder: filter.folder, threshold: filter.threshold });
+const sameForm = (left: Form, right: Form) => left.name === right.name && left.instructions === right.instructions
+  && left.mailboxId === right.mailboxId && left.folder === right.folder && left.threshold === right.threshold;
 const examples = [
   { name: 'Interview requests', instructions: 'Actual invitations or requests to schedule a job interview, recruiter screening call, or hiring-manager conversation. Exclude job listings, interview advice, newsletters, and rejection emails.' },
   { name: 'Needs my reply', instructions: 'A person directly asking me a question, requesting a decision, or waiting for my response. Exclude marketing, automated notifications, and messages that only share information.' },
@@ -22,6 +31,8 @@ export default function AiWorkspace() {
   const [filters, setFilters] = useState<Filter[]>([]);
   const [selected, setSelected] = useState<Filter | null>(null);
   const [form, setForm] = useState(initial);
+  const [baseline, setBaseline] = useState(initial);
+  const [pendingTransition, setPendingTransition] = useState<Transition | null>(null);
   const [results, setResults] = useState<Results | null>(null);
   const [busy, setBusy] = useState(false);
   const [running, setRunning] = useState(false);
@@ -36,6 +47,9 @@ export default function AiWorkspace() {
   const stop = useRef(false);
   const mounted = useRef(false);
   const resultGeneration = useRef(0);
+  const transitionTrigger = useRef<HTMLElement | null>(null);
+  const leaving = useRef(false);
+  const dirty = !sameForm(form, baseline);
 
   useEffect(() => {
     mounted.current = true;
@@ -44,7 +58,8 @@ export default function AiWorkspace() {
       .then(([data, saved]) => {
         if (controller.signal.aborted) return;
         setBootstrap(data); setFilters(saved.filters);
-        setForm(value => ({ ...value, mailboxId: data.mailboxes.find(b => b.status === 'active')?.id || '' }));
+        const empty = { ...initial, mailboxId: data.mailboxes.find(b => b.status === 'active')?.id || '' };
+        setForm(empty); setBaseline(empty);
       }).catch(e => { if (!controller.signal.aborted) setError(e.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { mounted.current = false; stop.current = true; controller.abort(); resultGeneration.current++; };
@@ -57,6 +72,16 @@ export default function AiWorkspace() {
       .catch(e => { if (!controller.signal.aborted) setPreviewError(e.message); });
     return () => controller.abort();
   }, [previewId]);
+  useEffect(() => {
+    if (!dirty) return;
+    const protectChanges = (event: BeforeUnloadEvent) => {
+      if (leaving.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', protectChanges);
+    return () => window.removeEventListener('beforeunload', protectChanges);
+  }, [dirty]);
 
   async function loadResults(filter: Filter, offset = 0) {
     const generation = ++resultGeneration.current;
@@ -70,25 +95,58 @@ export default function AiWorkspace() {
   function choose(filter: Filter | null) {
     resultGeneration.current++;
     setSelected(filter); setResults(null); setError(''); setNotice(''); setLoadingResults(false);
-    setForm(filter ? { name: filter.name, instructions: filter.instructions, mailboxId: filter.mailbox_id, folder: filter.folder, threshold: filter.threshold }
-      : { ...initial, mailboxId: form.mailboxId || bootstrap?.mailboxes.find(b => b.status === 'active')?.id || '' });
+    const next = filter ? filterForm(filter)
+      : { ...initial, mailboxId: form.mailboxId || bootstrap?.mailboxes.find(b => b.status === 'active')?.id || '' };
+    setForm(next); setBaseline(next);
     if (filter) void loadResults(filter).catch(e => setError(e.message));
   }
+  function continueTransition(transition: Transition) {
+    setPendingTransition(null);
+    if (transition.kind === 'filter') choose(filters.find(filter => filter.id === transition.id) || null);
+    else {
+      leaving.current = true;
+      window.location.assign(transition.href);
+    }
+  }
+  function requestTransition(transition: Transition) {
+    if (!dirty) { continueTransition(transition); return; }
+    transitionTrigger.current = document.activeElement as HTMLElement;
+    setError(''); setPendingTransition(transition);
+  }
+  function guardLink(event: MouseEvent<HTMLAnchorElement>) {
+    if (!dirty || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    requestTransition({ kind: 'link', href: event.currentTarget.href });
+  }
+  async function persist() {
+    if (!dirty && selected) return selected;
+    // Keep the version the user started editing, even after a list refresh.
+    const response = await api<{ filter: Filter }>(selected ? `/ai/filters/${selected.id}` : '/ai/filters', {
+      method: selected ? 'PATCH' : 'POST', body: JSON.stringify({ ...form, ...(selected ? { version: selected.version } : {}) }),
+    });
+    const filter = response.filter;
+    if (mounted.current) {
+      setSelected(filter); setForm(filterForm(filter)); setBaseline(filterForm(filter));
+      setFilters(old => old.some(item => item.id === filter.id) ? old.map(item => item.id === filter.id ? filter : item) : [...old, filter]);
+      setResults(null);
+    }
+    return filter;
+  }
+  async function saveAndContinue() {
+    if (!pendingTransition || busy) return;
+    setBusy(true); setError('');
+    try {
+      await persist();
+      if (mounted.current) continueTransition(pendingTransition);
+    } catch (e) { if (mounted.current) setError((e as Error).message); }
+    finally { if (mounted.current) setBusy(false); }
+  }
   async function save(andRun: boolean) {
+    if (busy) return;
     setBusy(true); setError(''); setNotice(''); stop.current = false;
     try {
-      let filter = selected;
-      const changed = !filter || form.name.trim() !== filter.name || form.instructions.trim() !== filter.instructions || form.folder !== filter.folder || form.threshold !== filter.threshold;
-      if (changed) {
-        const response = await api<{ filter: Filter }>(filter ? `/ai/filters/${filter.id}` : '/ai/filters', {
-          method: filter ? 'PATCH' : 'POST', body: JSON.stringify({ ...form, ...(filter ? { version: filter.version } : {}) }),
-        });
-        filter = response.filter;
-        if (!mounted.current) return;
-        setSelected(filter); setFilters(old => old.some(f => f.id === filter!.id) ? old.map(f => f.id === filter!.id ? filter! : f) : [...old, filter!]);
-        setResults(null);
-      }
-      if (!filter || !mounted.current) return;
+      const filter = await persist();
+      if (!mounted.current) return;
       if (andRun) {
         setRunning(true);
         do {
@@ -109,7 +167,16 @@ export default function AiWorkspace() {
     setBusy(true); setError('');
     try {
       const saved = await api<{ filters: Filter[] }>('/ai/filters');
-      setFilters(saved.filters); choose(saved.filters.find(f => f.id === selected?.id) || null);
+      if (!mounted.current) return;
+      setFilters(saved.filters);
+      const latest = saved.filters.find(filter => filter.id === selected?.id);
+      if (!dirty) choose(latest || null);
+      else if (selected && latest) {
+        await loadResults(latest);
+      } else if (selected) {
+        setResults(null);
+        setError('This filter was deleted elsewhere. Your unsaved changes are still here.');
+      }
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -124,31 +191,35 @@ export default function AiWorkspace() {
   }
   const available = bootstrap?.mailboxes.filter(b => b.status === 'active') || [];
   const valid = !!form.mailboxId && !!form.name.trim() && form.instructions.trim().length >= 3;
+  const latestSelected = filters.find(filter => filter.id === selected?.id);
+  const changedElsewhere = !!selected && !!latestSelected && latestSelected.version !== selected.version;
   return <TooltipProvider><div className="ai-workspace">
     <header className="ai-header">
-      <a href="/#inbox" className="ai-back"><ArrowLeft size={16} />Mailbox</a>
+      <a href="/#inbox" className="ai-back" onClick={guardLink}><ArrowLeft size={16} />Mailbox</a>
       <span className="ai-wordmark"><Sparkles size={17} />Mail HQ <span>/ AI filters</span></span>
       <span className="ai-powered">Cloudflare Clef</span>
     </header>
     <div className="ai-layout">
       <aside className="ai-sidebar" aria-label="Saved AI filters">
         <div className="ai-sidebar-title"><strong>Your filters</strong><Button variant="ghost" size="icon-sm" aria-label="Refresh saved filters" disabled={busy || loading} onClick={() => void refreshFilters()}><RefreshCw size={14} /></Button></div>
-        <Button variant="outline" className="ai-new" disabled={busy || loading} onClick={() => choose(null)}><Plus size={16} />New filter</Button>
+        <Button variant="outline" className="ai-new" disabled={busy || loading} onClick={() => requestTransition({ kind: 'filter', id: null })}><Plus size={16} />New filter</Button>
         <nav className="ai-filter-list">
-          {filters.map(filter => <button key={filter.id} type="button" className={selected?.id === filter.id ? 'is-active' : ''} aria-current={selected?.id === filter.id ? 'page' : undefined} disabled={busy} onClick={() => choose(filter)}>
+          {filters.map(filter => <button key={filter.id} type="button" className={selected?.id === filter.id ? 'is-active' : ''} aria-current={selected?.id === filter.id ? 'page' : undefined} disabled={busy} onClick={() => { if (selected?.id !== filter.id) requestTransition({ kind: 'filter', id: filter.id }); }}>
             <Sparkles size={15} /><span><strong>{filter.name}</strong><small>{bootstrap?.mailboxes.find(b => b.id === filter.mailbox_id)?.address}</small></span>
           </button>)}
           {!filters.length && !loading && <p>Save a filter to return to it anytime.</p>}
         </nav>
-        <div className="ai-agent-note"><Bot size={20} /><strong>Agent access</strong><p>MCP agents with ADMIN can create and edit these filters. Add READ to let them run a scan.</p><a href="/#agents">Manage agent connections <ArrowRight size={12} /></a></div>
+        <div className="ai-agent-note"><Bot size={20} /><strong>Agent access</strong><p>MCP agents with ADMIN can create and edit these filters. Add READ to let them run a scan.</p><a href="/#agents" onClick={guardLink}>Manage agent connections <ArrowRight size={12} /></a></div>
       </aside>
       <main className="ai-main">
         <div className="ai-intro"><h1>{selected ? selected.name : 'AI filters'}</h1><p>Find emails by meaning. Describe what should match, choose a mailbox, and run a scan.</p></div>
-        <ErrorNote message={error} />
-        {loading ? <div role="status"><Spinner /> Loading filters…</div> : !available.length ? <div className="ai-empty"><Inbox /><h2>Create a mailbox first</h2><p>AI filters work with your active mailboxes.</p><a href="/#mailboxes">Go to Mailboxes</a></div> : <>
+        {!pendingTransition && <ErrorNote message={error} />}
+        {loading ? <div role="status"><Spinner /> Loading filters…</div> : !available.length ? <div className="ai-empty"><Inbox /><h2>Create a mailbox first</h2><p>AI filters work with your active mailboxes.</p><a href="/#mailboxes" onClick={guardLink}>Go to Mailboxes</a></div> : <>
           <form className="ai-editor" onSubmit={e => { e.preventDefault(); void save(true); }}>
             <fieldset disabled={busy}>
               <div className="ai-form-heading"><h2>{selected ? 'Filter instructions' : 'Create a filter'}</h2>{selected && <Button type="button" variant="ghost" size="sm" onClick={() => setDeleting(true)}><Trash2 size={14} />Delete</Button>}</div>
+              <p className="ai-save-status" role="status" aria-live="polite">{dirty ? 'Unsaved changes' : selected ? 'All changes saved' : 'Not saved yet'}</p>
+              {changedElsewhere && <div className="ai-conflict" role="status"><p>This filter changed elsewhere. Your edits are kept. Reload the saved filter to review the latest version.</p><Button type="button" variant="outline" size="sm" onClick={() => requestTransition({ kind: 'filter', id: selected!.id })}>Reload saved filter</Button></div>}
               {!selected && <div className="ai-examples" aria-label="Example filters">{examples.map(example => <button type="button" key={example.name} onClick={() => setForm(value => ({ ...value, ...example }))}>{example.name}<Plus size={12} /></button>)}</div>}
               <div className="ai-field-row">
                 <label>Filter name<Input required maxLength={80} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. Interview requests" /></label>
@@ -186,5 +257,23 @@ export default function AiWorkspace() {
     {deleting && <Modal title="Delete this filter?" subtitle="This removes the saved filter and its matches. All emails stay in your mailbox." onClose={() => { if (!busy) setDeleting(false); }}>
       <div className="ai-preview"><ErrorNote message={error} /><div className="ai-actions"><Button variant="outline" disabled={busy} onClick={() => setDeleting(false)}>Keep filter</Button><Button variant="destructive" disabled={busy} onClick={() => void remove()}>Delete filter</Button></div></div>
     </Modal>}
+    {pendingTransition && <AlertDialog open onOpenChange={open => { if (!open && !busy) setPendingTransition(null); }}>
+      <AlertDialogContent onCloseAutoFocus={event => {
+        event.preventDefault();
+        if (transitionTrigger.current?.isConnected) transitionTrigger.current.focus();
+      }}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Save your filter changes?</AlertDialogTitle>
+          <AlertDialogDescription>Your changes haven’t been saved. Save them before continuing, discard them, or keep editing this filter.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <ErrorNote message={error} />
+        {!valid && <p className="text-sm text-muted-foreground">Add a filter name and instructions before saving. You can keep editing or discard these changes.</p>}
+        <AlertDialogFooter className="flex-wrap">
+          <AlertDialogCancel disabled={busy}>Keep editing</AlertDialogCancel>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => continueTransition(pendingTransition)}>Discard changes</Button>
+          <Button type="button" disabled={busy || !valid} onClick={() => void saveAndContinue()}>{busy && <Spinner />}{busy ? 'Saving…' : 'Save and continue'}</Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>}
   </div></TooltipProvider>;
 }
