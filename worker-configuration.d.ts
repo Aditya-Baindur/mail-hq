@@ -12,7 +12,6 @@ interface __BaseEnv_Env {
 	ACCESS_AUD: "";
 	APP_ORIGIN: "https://mail.example.com";
 	MCP_HOST: "mcp.mail.example.com";
-	VAULT_HOST: "";
 	BRIDGE_HOST: "";
 	BRIDGE_SMTP_PORT: "465";
 	EMAIL_WORKER_NAME: "mail-hq";
@@ -29,5 +28,5 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "ACCOUNT_ID" | "OWNER_EMAIL" | "ACCESS_TEAM_DOMAIN" | "ACCESS_AUD" | "APP_ORIGIN" | "MCP_HOST" | "VAULT_HOST" | "BRIDGE_HOST" | "BRIDGE_SMTP_PORT" | "EMAIL_WORKER_NAME" | "REDIRECT_HOSTS">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "ACCOUNT_ID" | "OWNER_EMAIL" | "ACCESS_TEAM_DOMAIN" | "ACCESS_AUD" | "APP_ORIGIN" | "MCP_HOST" | "BRIDGE_HOST" | "BRIDGE_SMTP_PORT" | "EMAIL_WORKER_NAME" | "REDIRECT_HOSTS">> {}
 }
