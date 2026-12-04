@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  KeyRound,
   Settings2,
   ShieldCheck,
   SquarePen,
@@ -28,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { Activity, Agents, CreateMailbox, Mailboxes, Settings } from './management';
+import { VaultPanel } from './vault-panel';
 import { Composer } from './composer';
 import { MessageReader } from './message-reader';
 import { SenderAvatar } from './sender-avatar';
@@ -99,6 +101,7 @@ type View =
   | 'spam'
   | 'mailboxes'
   | 'agents'
+  | 'vault'
   | 'activity'
   | 'settings';
 const folders = [
@@ -126,6 +129,7 @@ function messageDateGroup(value: string) {
 const workspaceViews = [
   { id: 'mailboxes', label: 'Mailboxes', icon: Mail },
   { id: 'agents', label: 'Agents', icon: Bot },
+  { id: 'vault', label: 'Agent Vault', icon: KeyRound },
   { id: 'activity', label: 'Statistics', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ] as const;
@@ -1133,6 +1137,8 @@ function MailWorkspace() {
           />
         ) : view === 'agents' ? (
           <Agents mailboxes={data.mailboxes} mcpUrl={data.mcpUrl} notify={notify} />
+        ) : view === 'vault' ? (
+          <VaultPanel notify={notify} />
         ) : view === 'activity' ? (
           <Activity />
         ) : (

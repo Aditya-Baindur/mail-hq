@@ -48,6 +48,7 @@
     "ACCESS_AUD": "",
     "APP_ORIGIN": "https://mail.example.com",
     "MCP_HOST": "mcp.mail.example.com",
+    "VAULT_HOST": "",
     "BRIDGE_HOST": "",
     "BRIDGE_SMTP_PORT": "465",
     "EMAIL_WORKER_NAME": "mail-hq",

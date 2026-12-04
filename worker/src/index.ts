@@ -34,6 +34,7 @@ import { handleOAuth, listOAuthConnections, revokeOAuthConnection } from './oaut
 import { saveToken } from './settings';
 import { bridgeSettings, createMailPassword, handleBridge } from './bridge';
 import { mailAppProfile } from './mail-profile';
+import { handleVaultRequest, registerVaultRoutes } from './vault/routes';
 
 const app = new Hono<{ Bindings: Env; Variables: { principal: Principal } }>();
 app.onError((error, c) => {
@@ -61,6 +62,7 @@ app.use('/api/*', async (c, next) => {
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'no-referrer');
 });
+registerVaultRoutes(app);
 const json = async <T extends z.ZodType>(request: Request, schema: T) => {
   try {
     return schema.parse(JSON.parse(new TextDecoder().decode(await limitedBody(request))));
@@ -413,6 +415,8 @@ export async function fetchApi(
     .filter(Boolean);
   if (redirects.includes(url.hostname))
     return Response.redirect(`${env.APP_ORIGIN}${url.pathname}${url.search}`, 308);
+  const vault = await handleVaultRequest(request, env, ctx);
+  if (vault) return vault;
   if (url.hostname === env.MCP_HOST) {
     if (url.pathname.startsWith('/inbound/')) return receiveRelay(request, env, url.pathname.slice('/inbound/'.length));
     if (url.pathname === '/bridge/v1') return handleBridge(request, env);
